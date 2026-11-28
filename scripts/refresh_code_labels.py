@@ -116,14 +116,21 @@ def bare_code(value):
 def main():
     labels = {"Fund": {}, "G_L_Account": {}}
     bare = {"Fund": set(), "G_L_Account": set()}
+    # The fiscal year each label was last seen in. The latest label wins
+    # ACROSS tables: without this a later table's older year overwrote an
+    # earlier table's newer label.
+    label_year = {"Fund": {}, "G_L_Account": {}}
     for table, fields in CODED.items():
         years = sorted(y for y in distinct(table, "Fiscal_Year", "1=1") if y)
         for field in fields:
-            for year in years:  # ascending: the latest label wins
+            for year in years:
                 for value in distinct(table, field, f"Fiscal_Year = '{year}'"):
                     if isinstance(value, str) and SEP in value:
                         code, label = value.split(SEP, 1)
-                        labels[field][code.strip().lstrip("0") or "0"] = label.strip()
+                        code = code.strip().lstrip("0") or "0"
+                        if year >= label_year[field].get(code, ""):
+                            labels[field][code] = label.strip()
+                            label_year[field][code] = year
                     elif bare_code(value):
                         bare[field].add(bare_code(value))
 
@@ -177,7 +184,10 @@ def main():
         "G_L_Account": dict(sorted(labels["G_L_Account"].items())),
         "Business_Area": business_area,
     }
-    OUT.write_text(json.dumps(payload, indent=1) + "\n", encoding="utf-8")
+    # LF on every platform: the file is tracked with LF endings.
+    OUT.write_text(
+        json.dumps(payload, indent=1) + "\n", encoding="utf-8", newline="\n"
+    )
     print(f"wrote {OUT} (snapshot {snapshot})")
 
 

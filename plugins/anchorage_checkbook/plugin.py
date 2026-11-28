@@ -77,7 +77,7 @@ NET_NOTE = (
 )
 FY2026_PARTIAL_NOTE = (
     "FY2026 is partial and still being loaded (through fiscal period 11 "
-    "at the 2026-11-16 snapshot); never compare it to a full year "
+    "at the 2026-11-24 snapshot); never compare it to a full year "
     "without saying so."
 )
 REVENUE_FY2024_NOTE = (
@@ -86,7 +86,7 @@ REVENUE_FY2024_NOTE = (
     "revenue."
 )
 PROCUREMENT_FY2026_NOTE = (
-    "Procurement (table 3) has NO FY2026 rows at all at the 2026-11-16 "
+    "Procurement (table 3) has NO FY2026 rows at all at the 2026-11-24 "
     "snapshot (years present: 2018-2025), although the expenditure and "
     "revenue tables do. A FY2026 procurement figure of zero is ABSENT "
     "DATA, not zero purchasing."
@@ -104,7 +104,7 @@ VENDOR_NORMALIZATION_NOTE = (
     "spellings are listed separately and never silently merged."
 )
 REFUNDS_NOTE = (
-    "'Refunds' is a real Vendor_Name value (~3.9k rows) but it is an "
+    "'Refunds' is a real Vendor_Name value (~3.6k rows) but it is an "
     "accounting label, not a business entity."
 )
 
@@ -123,7 +123,7 @@ DUPLICATE_WARNING = (
     "rows more than once and flags the extra copies Duplicate='Yes' "
     "(whole-year shadow copies of FY2023 on most tables, plus a "
     "scattered share of FY2026 rows on the expenditure and revenue "
-    "tables, at the 2026-11-16 snapshot). Sums over this response "
+    "tables, at the 2026-11-24 snapshot). Sums over this response "
     "double-count those rows."
 )
 
@@ -204,7 +204,7 @@ BARE_CODE_NOTE = (
 )
 PAYROLL_FY2023_NOTE = (
     "Payroll FY2023 is loaded TWICE and neither copy is flagged: at the "
-    "2026-11-16 snapshot tables 1 and 2 hold two FY2023 source files "
+    "2026-11-24 snapshot tables 1 and 2 hold two FY2023 source files "
     "('...Payroll YTD.2023.xlsx' and '...Payroll.2023.xlsx') with "
     "identical totals, both Duplicate='No'. The default filter cannot "
     "remove them, so FY2023 payroll figures here are about DOUBLE the "
@@ -212,7 +212,7 @@ PAYROLL_FY2023_NOTE = (
     "group_by to see one copy."
 )
 REVENUE_FY2026_MIXED_NOTE = (
-    "Revenue FY2026 mixes TWO source files at the 2026-11-16 snapshot: "
+    "Revenue FY2026 mixes TWO source files at the 2026-11-24 snapshot: "
     "about 5,700 rows (~$1.03B of ~$2.24B net) come from "
     "'OD0605 Unaudited Revenue YTD.2024.xlsx' and are stored in the "
     "pre-2026 format. They are very likely the missing FY2024 revenue "
@@ -297,11 +297,11 @@ TABLES: Dict[int, TableInfo] = {
         code_label_fields=("Fund", "G_L_Account"),
         entity_field="Vendor_Name",
         caveats=(
-            "~70k rows (post-dedup) have a NULL or BLANK Vendor_Name -- "
+            "~73k rows (post-dedup) have a NULL or BLANK Vendor_Name -- "
             "journal entries, fund transfers, and accounting lines, not "
             "vendor payments (FY2026 rows carry '' where earlier years "
             "carry NULL). Vendor-facing tools exclude both forms.",
-            "'Refunds' is a real non-vendor Vendor_Name label (~3.9k "
+            "'Refunds' is a real non-vendor Vendor_Name label (~3.6k "
             "rows); it is included in vendor results but is not a "
             "business entity.",
             NET_NOTE,
@@ -427,7 +427,7 @@ TABLES: Dict[int, TableInfo] = {
             "FY2025 totals ~$1.18B vs $310-530M in every other year -- "
             "likely a bulk encumbrance load. Flag it in any Procurement "
             "time series.",
-            "No FY2026 rows at all at the 2026-11-16 snapshot (years "
+            "No FY2026 rows at all at the 2026-11-24 snapshot (years "
             "2018-2025), although the expenditure and revenue tables "
             "have FY2026 -- a FY2026 procurement figure is absent data, "
             "not zero.",
@@ -571,7 +571,7 @@ class AnchorageCheckbookPlugin(MCPPlugin):
     plugin_type = PluginType.OPEN_DATA
     # One fork, one plugin: the plugin has no release cycle apart from the
     # server, so this equals server_version in the config (pinned by a test).
-    plugin_version = "1.3.2"
+    plugin_version = "1.3.3"
 
     # Retry policy for transient ArcGIS failures (same policy as the
     # parcels plugin, copied per the one-fork-one-server doctrine).
@@ -865,7 +865,7 @@ class AnchorageCheckbookPlugin(MCPPlugin):
             "Duplicate='No' was applied by default: the upstream ETL "
             "loads some rows more than once and flags the extra copies "
             "(whole-year shadow copies of FY2023 on most tables, plus a "
-            "scattered share of FY2026 rows, at the 2026-11-16 "
+            "scattered share of FY2026 rows, at the 2026-11-24 "
             "snapshot). Totals here will NOT match the public MOA Open "
             "Checkbook dashboard unless that user filters the same "
             "column.",
@@ -4140,7 +4140,7 @@ class AnchorageCheckbookPlugin(MCPPlugin):
                 "upstream; converted automatically.) Coverage gaps: "
                 "Revenue has no FY2024; Procurement has no FY2026; "
                 "FY2026 is partial elsewhere (through period 11 at the "
-                "2026-11-16 snapshot)."
+                "2026-11-24 snapshot)."
             ),
         }
         fiscal_period_schema = {
