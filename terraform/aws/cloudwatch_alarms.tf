@@ -5,14 +5,25 @@
 # duration approaching the configured timeout. (The per-repo 4XX probing
 # alarm was retired; the fleet POST /mcp alarm in mcp-stats covers it.)
 #
-# The alarms exist only when `alarm_sns_topic_arn` is set. An alarm with no
-# action notifies nobody and still costs $0.10 a month; the mcp-stats fleet
-# probe and POST /mcp 4xx alarms cover every server either way.
+# The alarms exist only when a topic is set, by name (`alarm_sns_topic_name`,
+# a topic in this account and region) or by full ARN (`alarm_sns_topic_arn`,
+# which wins when both are given). An alarm with no action notifies nobody
+# and still costs $0.10 a month; the mcp-stats fleet probe and POST /mcp 4xx
+# alarms cover every server either way.
 ###############################################################################
 
+# The account the deploy runs in, so a tfvars file can name a topic without
+# carrying the account ID.
+data "aws_caller_identity" "current" {}
+
 locals {
-  alarm_actions  = var.alarm_sns_topic_arn != "" ? [var.alarm_sns_topic_arn] : []
-  alarms_enabled = var.alarm_sns_topic_arn != ""
+  alarm_topic_arn = (
+    var.alarm_sns_topic_arn != "" ? var.alarm_sns_topic_arn :
+    var.alarm_sns_topic_name != "" ? "arn:aws:sns:${var.aws_region}:${data.aws_caller_identity.current.account_id}:${var.alarm_sns_topic_name}" :
+    ""
+  )
+  alarms_enabled = var.alarm_sns_topic_arn != "" || var.alarm_sns_topic_name != ""
+  alarm_actions  = local.alarms_enabled ? [local.alarm_topic_arn] : []
 }
 
 resource "aws_cloudwatch_metric_alarm" "lambda_errors" {

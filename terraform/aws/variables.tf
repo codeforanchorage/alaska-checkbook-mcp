@@ -70,8 +70,14 @@ variable "waf_rate_limit_per_5min" {
   default     = 1000
 }
 
+variable "alarm_sns_topic_name" {
+  description = "Optional name of an SNS topic, in the deploying account and region, to notify on CloudWatch alarm state changes. With this and alarm_sns_topic_arn both empty, no alarms are created."
+  type        = string
+  default     = ""
+}
+
 variable "alarm_sns_topic_arn" {
-  description = "Optional SNS topic ARN to notify on CloudWatch alarm state changes. Leave empty to create no alarms at all."
+  description = "Optional full SNS topic ARN, for a topic in another account or region. Overrides alarm_sns_topic_name."
   type        = string
   default     = ""
 }
