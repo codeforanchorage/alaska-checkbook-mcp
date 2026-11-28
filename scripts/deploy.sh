@@ -22,10 +22,11 @@ cd "$PROJECT_ROOT"
 ENVIRONMENT=""
 TF_WORKSPACE=""
 ALLOW_DIRTY=0
+CREATE_WORKSPACE=0
 AUTO_APPROVE="false"
 
 show_usage() {
-    echo "Usage: $0 --environment <staging|prod> [--tfworkspace <name>] [--yes] [--allow-dirty]"
+    echo "Usage: $0 --environment <staging|prod> [--tfworkspace <name>] [--yes] [--allow-dirty] [--create-workspace]"
     echo ""
     echo "Options:"
     echo "  --environment, -e   Deployment environment: staging or prod (required)"
@@ -33,6 +34,8 @@ show_usage() {
     echo "  --yes, -y           Skip the interactive apply confirmation (non-interactive runs)"
     echo "  --allow-dirty       Package the working tree even with uncommitted changes"
     echo "                      (emergencies only; the build is stamped as dirty)"
+    echo "  --create-workspace  Create the Terraform workspace if it does not exist"
+    echo "                      (first deploy only; otherwise a missing workspace is an error)"
     echo "  --help, -h          Show this help message"
 }
 
@@ -52,6 +55,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --allow-dirty)
             ALLOW_DIRTY=1
+            shift
+            ;;
+        --create-workspace)
+            CREATE_WORKSPACE=1
             shift
             ;;
         --help|-h)
@@ -430,7 +437,19 @@ fi
 cd terraform/aws
 
 echo "Selecting Terraform workspace: ${TF_WORKSPACE}"
-terraform workspace select "$TF_WORKSPACE" 2>/dev/null || terraform workspace new "$TF_WORKSPACE"
+# A workspace that does not exist is NOT created silently: a mistyped -w
+# would start from empty state and plan to create every resource again.
+if ! terraform workspace select "$TF_WORKSPACE" 2>/dev/null; then
+    if [ "$CREATE_WORKSPACE" = "1" ]; then
+        terraform workspace new "$TF_WORKSPACE"
+    else
+        echo -e "${RED}❌ Error: Terraform workspace '${TF_WORKSPACE}' does not exist.${NC}"
+        echo "Existing workspaces:"
+        terraform workspace list || true
+        echo "If this is a first deploy and the name is right, re-run with --create-workspace."
+        exit 1
+    fi
+fi
 
 echo -e "${YELLOW}📋 Planning Terraform changes...${NC}"
 if ! terraform plan \

@@ -22,9 +22,9 @@ repos:
     hooks:
       - id: ruff-check
         args: [--fix, --unsafe-fixes]
-        files: ^(core|plugins|server|tests)/
+        files: ^(plugins|tests)/
       - id: ruff-format
-        files: ^(core|plugins|server|tests)/
+        files: ^(plugins|tests)/
 
   # YAML linting (uses .yamllint.yaml in repo root)
   - repo: https://github.com/adrienverge/yamllint

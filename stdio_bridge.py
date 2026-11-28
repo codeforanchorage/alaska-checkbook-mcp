@@ -30,8 +30,11 @@ def _emit(message):
 
 def main():
     url = sys.argv[1] if len(sys.argv) > 1 else SERVER_URL
+    # Strip first: '.../mcp/' does not end with '/mcp', and used to become
+    # '.../mcp/mcp'.
+    url = url.rstrip("/")
     if not url.endswith("/mcp"):
-        url = url.rstrip("/") + "/mcp"
+        url += "/mcp"
 
     # MCP clients write UTF-8. Reading sys.stdin as text decodes with the
     # locale encoding instead (cp1252 on Windows), which turns a non-ASCII

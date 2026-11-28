@@ -144,8 +144,8 @@ curl -X POST https://your-api-id.execute-api.us-west-2.amazonaws.com/staging/mcp
 **Option 1: Use the local server**
 
 ```bash
-# Install aiohttp if needed
-pip install aiohttp
+# Install the MCP core, test tools and local server
+pip install -r requirements-dev.txt
 
 # Start local server
 python3 scripts/local_server.py

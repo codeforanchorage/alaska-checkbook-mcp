@@ -185,9 +185,7 @@ def main():
         "Business_Area": business_area,
     }
     # LF on every platform: the file is tracked with LF endings.
-    OUT.write_text(
-        json.dumps(payload, indent=1) + "\n", encoding="utf-8", newline="\n"
-    )
+    OUT.write_text(json.dumps(payload, indent=1) + "\n", encoding="utf-8", newline="\n")
     print(f"wrote {OUT} (snapshot {snapshot})")
 
 

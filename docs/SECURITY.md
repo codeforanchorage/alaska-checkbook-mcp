@@ -91,11 +91,13 @@ read this before changing anything in `plugins/anchorage_checkbook/`,
   preflight honors the same list as the actual request
   (`_get_cors_headers`; `terraform/aws/api_gateway.tf` — OPTIONS uses
   AWS_PROXY, not MOCK).
-- **`MCP-Protocol-Version` is validated** on post-handshake requests;
-  an unrecognized value returns 400 with `-32600`
-  (`server/http_handler.py`). Deliberately not the 2026-07-28
-  `-32022`, so a dual-era client falls back to `initialize` rather
-  than retrying a handshake this server does not implement.
+- **`MCP-Protocol-Version` is validated.** The server is dual-era: it
+  serves the legacy revisions (through 2025-11-25) and the stateless
+  2026-07-28 revision. A header naming a version served in neither
+  era returns 400 with `-32022` and the supported list; an absent
+  header means 2025-03-26 and is not an error. On a 2026-07-28
+  request the `Mcp-Method`, `MCP-Protocol-Version` and `Mcp-Name`
+  headers must mirror the body, or the request is 400 with `-32020`.
 - **`mcp-session-id` is a logging/tracing identifier**, not an auth
   token. Do not extend authorization decisions to depend on it without
   adding a real signing/verification step.
@@ -236,7 +238,7 @@ Before merging anything that touches `plugins/anchorage_checkbook/`,
    ```
 3. For transport changes, confirm all six cases: no-Origin 200,
    `https://claude.ai` 200, `https://evil.example` **403**,
-   `MCP-Protocol-Version: 2026-07-28` **400**, `2025-11-25` 200,
+   `MCP-Protocol-Version: 1999-01-01` **400**, `2025-11-25` 200,
    `GET /mcp` 405. `scripts/smoke_prod.py` checks all of them.
 4. Deploy with `./scripts/deploy.sh --environment <env>`; it plans
    first and requires explicit `yes` before applying. Verify the

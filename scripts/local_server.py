@@ -33,11 +33,22 @@ logger = logging.getLogger(__name__)
 
 # Load config. OPENCONTEXT_CONFIG may hold a path or the config itself as
 # JSON -- the handler accepts both, so this does too. Default: config.yaml.
+#
+# Everything below resolves against the project root, wherever the script
+# was started from: config.yaml lives there and the installed core looks
+# for plugins/ in the working directory.
+os.chdir(project_root)
 _config_source = os.environ.get("OPENCONTEXT_CONFIG", "config.yaml")
 if _config_source.lstrip().startswith("{"):
     config = json.loads(_config_source)
 else:
-    with open(_config_source) as f:
+    if not Path(_config_source).is_file():
+        sys.exit(
+            f"Config file not found: {Path(_config_source).resolve()}\n"
+            "Create it from the tracked copy first:\n"
+            "    cp config-anchorage-checkbook.yaml config.yaml"
+        )
+    with open(_config_source, encoding="utf-8") as f:
         config = yaml.safe_load(f)
 
 # Configure JSON logging - use pretty format for local development
@@ -190,12 +201,17 @@ async def start_server():
     print("=" * 50)
     print("URL: http://localhost:8000/mcp")
     print("\n" + "=" * 50)
-    print("📋 Connect via Claude Connectors")
+    print("📋 Connect a local client")
     print("=" * 50)
-    print("\n1. Go to Settings → Connectors (or Customize → Connectors on claude.ai)")
-    print("2. Click 'Add custom connector'")
-    print("3. Enter a name and URL: http://localhost:8000/mcp")
-    print("\nNote: Localhost works with Claude Desktop only (web needs a deployed URL).")
+    print("\nA custom connector in Claude's settings cannot reach localhost.")
+    print("Use a client on this machine instead:")
+    print("  MCP Inspector:  npx @modelcontextprotocol/inspector")
+    print(
+        "  Claude Code:    claude mcp add --transport http checkbook-local "
+        "http://localhost:8000/mcp"
+    )
+    print("  Claude Desktop: python stdio_bridge.py http://localhost:8000/mcp")
+    print("                  (registered as a local MCP server; see docs/TESTING.md)")
     print("\n" + "=" * 50)
     print("\nTest with:")
     print("  ./scripts/test_streamable_http.sh")

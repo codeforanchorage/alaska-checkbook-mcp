@@ -14,6 +14,10 @@ pytest-xdist>=3.0.0
 # spec makes binding on the server.
 jsonschema>=4.0.0
 
+# Linter and formatter. PINNED: keep equal to the [dev] extra in
+# pyproject.toml and the rev in .pre-commit-config.yaml.
+ruff==0.15.11
+
 # Pre-commit hooks (run: pre-commit install)
 pre-commit>=4.0.0
 

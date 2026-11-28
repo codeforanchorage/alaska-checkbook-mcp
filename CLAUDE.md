@@ -6,7 +6,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ```bash
 # Install dependencies (uv preferred, pip fallback)
-uv sync                              # or: pip install -r requirements.txt
+uv sync --extra dev                  # or: pip install -r requirements-dev.txt
+# (plain `uv sync` installs no pytest, ruff or aiohttp: they are the [dev] extra)
 
 # Run local MCP server (no Lambda needed)
 python3 scripts/local_server.py      # Serves on http://localhost:8000/mcp

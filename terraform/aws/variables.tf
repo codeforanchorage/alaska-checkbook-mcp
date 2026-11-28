@@ -71,7 +71,7 @@ variable "waf_rate_limit_per_5min" {
 }
 
 variable "alarm_sns_topic_arn" {
-  description = "Optional SNS topic ARN to notify on CloudWatch alarm state changes. Leave empty to create alarms without notification actions."
+  description = "Optional SNS topic ARN to notify on CloudWatch alarm state changes. Leave empty to create no alarms at all."
   type        = string
   default     = ""
 }

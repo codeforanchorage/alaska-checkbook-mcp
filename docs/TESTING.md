@@ -50,14 +50,29 @@ For a full test (initialize, list tools, call tool), run:
 
 ---
 
-## Method 2: Claude (Connectors)
+## Method 2: Claude
 
-1. Connect via Claude Connectors (see [Getting Started](GETTING_STARTED.md))
-2. Add a custom connector with URL: `http://localhost:8000/mcp`
-3. Enable the connector in your conversation (click "+" → Connectors → toggle on)
-4. Ask Claude to search your data or list available tools
+A custom connector added in Claude's settings is reached from Anthropic's
+servers, so it cannot see `localhost`. Use a client that runs on your
+machine instead:
 
-**Note:** Localhost only works with Claude Desktop. For Claude.ai (web), use MCP Inspector or deploy first.
+- **Claude Code:** `claude mcp add --transport http checkbook-local http://localhost:8000/mcp`
+- **Claude Desktop:** register the stdio bridge as a local MCP server in
+  `claude_desktop_config.json`:
+
+  ```json
+  {
+    "mcpServers": {
+      "checkbook-local": {
+        "command": "python",
+        "args": ["/absolute/path/to/stdio_bridge.py", "http://localhost:8000/mcp"]
+      }
+    }
+  }
+  ```
+
+Then ask Claude to list the Open Checkbook tables. To test through a
+custom connector, deploy to staging first.
 
 ---
 

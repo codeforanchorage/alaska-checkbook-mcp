@@ -28,10 +28,10 @@ default).
 cp config-anchorage-checkbook.yaml config.yaml
 
 # 2. Test locally
-pip install aiohttp
-python3 scripts/local_server.py
+pip install -r requirements-dev.txt   # the MCP core, test tools, local server
+python scripts/local_server.py         # http://localhost:8000/mcp
 
-# 3. Deploy
+# 3. Deploy (needs your own AWS backend: see docs/DEPLOYMENT.md)
 ./scripts/deploy.sh --environment staging
 ```
 

@@ -40,21 +40,19 @@ Each deployment connects to one data source — enabling a second plugin is a ha
 ### 2. Start the Local Server
 
 ```bash
-pip install aiohttp
-python3 scripts/local_server.py
+pip install -r requirements-dev.txt
+python scripts/local_server.py
 ```
 
 The server runs at `http://localhost:8000/mcp`. Keep this terminal open.
 
-### 3. Connect via Claude Connectors
+### 3. Connect a client
 
-Connect using **Claude Connectors** (same steps on both Claude.ai and Claude Desktop):
+A custom connector added in Claude's settings is reached from Anthropic's servers, so it cannot see `localhost`. For a local server use one of:
 
-1. Go to **Settings** → **Connectors** (or **Customize** → **Connectors** on claude.ai)
-2. Click **Add custom connector**
-3. Enter a name (e.g. "Checkbook (local)") and URL: `http://localhost:8000/mcp`
-
-**Note:** Local servers (`localhost`) only work with Claude Desktop, since the connection runs from your machine. For Claude.ai (web), use the MCP Inspector or deploy to production first (see below).
+- **MCP Inspector:** `npx @modelcontextprotocol/inspector`, transport "Streamable HTTP", URL `http://localhost:8000/mcp`.
+- **Claude Code:** `claude mcp add --transport http checkbook-local http://localhost:8000/mcp`
+- **Claude Desktop:** the stdio bridge, `python stdio_bridge.py http://localhost:8000/mcp`, registered as a local MCP server. See [Testing](TESTING.md).
 
 ### 4. Verify
 
@@ -72,7 +70,7 @@ You can also test with Claude by asking it to search your data, or use [Testing]
 
 ### 1. Fork & Configure
 
-1. Clone [this repository](https://github.com/codeforanchorage/anchorage-checkbook-mcp)
+1. Fork [this repository](https://github.com/codeforanchorage/anchorage-checkbook-mcp)
 2. Clone your fork
 3. Create config: `cp config-anchorage-checkbook.yaml config.yaml`
 4. Keep **exactly one** plugin enabled, and keep the two config files byte-identical
@@ -80,14 +78,12 @@ You can also test with Claude by asking it to search your data, or use [Testing]
 ### 2. Deploy to AWS
 
 ```bash
-./scripts/deploy.sh
+./scripts/deploy.sh --environment staging
 ```
 
-The script validates config, packages code, and deploys to AWS Lambda. You'll receive:
-- **Lambda Function URL** – for testing (no auth)
-- **API Gateway URL** – for production (API key, rate limiting)
+The script validates the config, builds the package from `uv.lock`, shows the Terraform plan and applies it after you confirm. It refuses uncommitted changes, so commit first. It prints the **API Gateway URL**, the one public endpoint (rate limited, no API key).
 
-AWS creates: Lambda function, Function URL, API Gateway, IAM role, CloudWatch Log Group. Cost is roughly $1/month for 100K requests. See [Deployment](DEPLOYMENT.md) for details.
+The Terraform in this repo is wired to the Code for Anchorage AWS account. Before a first deploy to your own account, read [Deploying your own copy](DEPLOYMENT.md#deploying-your-own-copy): the state backend, the WAF setting and the names in the tfvars files have to be yours.
 
 ### 3. Connect via Claude Connectors (Production)
 
@@ -101,14 +97,15 @@ Get the URL:
 
 ```bash
 cd terraform/aws
+terraform workspace select anchorage-checkbook-staging   # or -prod
 terraform output -raw api_gateway_url
 ```
 
-The output already includes `/mcp`. Use this URL for production (rate limiting, API key). For testing without auth, use the Lambda URL from `terraform output -raw lambda_url` instead.
+The output already includes `/mcp`.
 
 ### 4. Updating
 
-To update config or code: edit `config.yaml` or your code, then run `./scripts/deploy.sh` again.
+To update config or code: edit `config-anchorage-checkbook.yaml` (and copy it to `config.yaml`) or your code, commit, then run `./scripts/deploy.sh --environment <staging|prod>` again.
 
 ---
 
@@ -116,7 +113,7 @@ To update config or code: edit `config.yaml` or your code, then run `./scripts/d
 
 | Issue | Solution |
 |-------|----------|
-| `ModuleNotFoundError: aiohttp` | `pip install aiohttp` |
+| `ModuleNotFoundError` (`core`, `server`, `aiohttp`) | `pip install -r requirements-dev.txt` |
 | "Multiple Plugins Enabled" | Enable only one plugin in `config.yaml` |
 | Claude can't connect | Verify URL includes `/mcp`, check connector is enabled in the chat |
 | Lambda 500 error | Check CloudWatch logs, validate config |

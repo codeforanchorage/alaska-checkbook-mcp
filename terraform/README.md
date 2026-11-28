@@ -4,9 +4,9 @@
 
 Deploy OpenContext to AWS Lambda. See [Deployment Guide](../docs/DEPLOYMENT.md).
 
-### First-time setup: Bootstrap backend
+### First-time setup: Bootstrap backend (forks only)
 
-The AWS configuration uses S3 for state storage. Run the bootstrap **once** to create the backend resources. See [bootstrap/README.md](bootstrap/README.md) for details:
+The AWS configuration uses S3 for state storage. This deployment's bucket already exists. A fork deploying to its own account runs the bootstrap **once** to create one, then writes its own `aws/backend.tf`. See [bootstrap/README.md](bootstrap/README.md) for details:
 
 ```bash
 cd bootstrap
@@ -16,22 +16,13 @@ terraform apply
 
 ### Deploy OpenContext
 
-Use the main deploy script (recommended):
+Use the deploy script, from the project root. It is the only supported path:
 
 ```bash
-./scripts/deploy.sh
+./scripts/deploy.sh --environment staging
 ```
 
-Or deploy manually:
-
-```bash
-cd aws
-terraform init
-terraform plan -var="config_file=config.yaml"
-terraform apply
-```
-
-**Note:** The deploy script copies `config.yaml` into `terraform/aws/` before running Terraform. For manual runs from `terraform/aws/`, use `-var="config_file=../../config.yaml"` if running from project root.
+Do not run `terraform plan` or `apply` by hand in `aws/`. Without the workspace and the `<env>.tfvars` file the script selects, `lambda_name` falls back to its default and the plan proposes to rename or recreate every resource; it also reads `aws/config.yaml`, a build artifact the script overwrites. See the [Deployment Guide](../docs/DEPLOYMENT.md).
 
 ### State backend
 
