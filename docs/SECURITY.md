@@ -249,8 +249,5 @@ Before merging anything that touches `plugins/anchorage_checkbook/`,
 
 ## Reporting issues
 
-Report anything sensitive privately: on the repository's **Security** tab,
-choose **Report a vulnerability**. If that option is not shown, open an
-issue that says only that you have a security report, with no details, and
-a maintainer will arrange a private channel. Everything else can go to
-<https://github.com/codeforanchorage/anchorage-checkbook-mcp/issues>.
+Email `brendanbabb@gmail.com` for sensitive reports. Public issues can go
+to <https://github.com/codeforanchorage/anchorage-checkbook-mcp/issues>.
