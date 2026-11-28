@@ -62,7 +62,7 @@ deploying elsewhere has to replace four things before the first deploy:
 | State backend | `terraform/aws/backend.tf` | Points at a private S3 bucket shared by the Anchorage MCP servers. Create your own bucket (see [terraform/bootstrap](../terraform/bootstrap/README.md)) and write your own `backend.tf`. |
 | WAF | `use_shared_waf` in both tfvars files | `true` reads a web ACL ARN from an SSM parameter that another repository creates. Set it to `false` to get a dedicated ACL. |
 | Access logging | `terraform/aws/api_gateway.tf` | Stage access logs need the account-level API Gateway CloudWatch role, which is created outside this repo. |
-| Names and addresses | `terraform/aws/*.tfvars` | `lambda_name`, `custom_domain` and `alarm_sns_topic_arn` are this deployment's own. |
+| Names and addresses | `terraform/aws/*.tfvars` | `lambda_name`, `custom_domain` and `alarm_sns_topic_name` are this deployment's own. |
 
 Running the server locally needs none of this: see
 [Getting Started](GETTING_STARTED.md).
@@ -125,8 +125,8 @@ environment; the tfvars file selected by `--environment` does.
 - **Lambda logs:** `/aws/lambda/<function-name>`, 14-day retention.
   `aws logs tail /aws/lambda/anchorage-checkbook-mcp-prod --follow`
 - **API Gateway access logs:** 30-day retention.
-- **CloudWatch alarms** are created only when `alarm_sns_topic_arn` is
-  set, which it is for prod and not for staging.
+- **CloudWatch alarms** are created only when `alarm_sns_topic_name` (or
+  `alarm_sns_topic_arn`) is set, which it is for prod and not for staging.
 
 ## Troubleshooting
 

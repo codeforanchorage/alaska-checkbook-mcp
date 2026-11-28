@@ -213,12 +213,6 @@ discussion.
 | 3 | Config shipped in the package in plaintext | accepted as invariant; see above |
 | 4 | No request-body size cap at API Gateway (Lambda's 6 MB ceiling applies) | open |
 | 5 | Access-log `sourceIp` is raw; not hashed | open |
-| 6 | The fleet WAF ARN is resolved from one SSM parameter shared by ~15 services; whoever can write it can silently repoint the whole fleet's WAF | open — integrity concern, not confidentiality; audit who holds `ssm:PutParameter` |
-| 7 | Terraform authenticates as a single long-lived IAM **user** shared across the fleet, so CloudTrail carries no per-service attribution | open — per-repo roles with GitHub OIDC is the durable fix |
-
-Gaps 6 and 7 are fleet-wide rather than specific to this repo; they
-arrived with the WAF consolidation that traded ~$8/mo per service for a
-shared control plane.
 
 ## Verifying a change
 
