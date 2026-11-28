@@ -23,20 +23,20 @@ server instructions route models there automatically.
 
 ## Tables
 
-| id | Table | Rows (deduped, 2026-11-16 snapshot) | Notes |
+| id | Table | Rows (deduped, 2026-11-24 snapshot) | Notes |
 | -- | ----- | -------------- | ----- |
-| 0 | `OC_UnauditedExpenditure_NonPayroll` | ~347k | Primary table; payee = `Vendor_Name` (~70k NULL or blank rows are journal entries; FY2026 stores them as `''`) |
-| 1 | `OC_UnauditedExpenditure_Payroll` | ~276k | No payee field |
+| 0 | `OC_UnauditedExpenditure_NonPayroll` | ~349k | Primary table; payee = `Vendor_Name` (~73k NULL or blank rows are journal entries; FY2026 stores them as `''`) |
+| 1 | `OC_UnauditedExpenditure_Payroll` | ~287k | No payee field |
 | 2 | `OC_UnauditedPayroll` | ~150 | Dept × year rollup; **no `Amount`** — measures are `Total_Payroll_Cost`, `Salaries_Wages`, `Overtime`, `Liabilities_Benefits` |
 | 3 | `OC_UnauditedProcurement` | ~36k | POs; FY2025 (~$1.18B) is an outlier (likely bulk encumbrance load) |
-| 4 | `OC_UnauditedRevenue` | ~103k | Payee = `Customer_Business_Name`; **no FY2024 at all**; duplicated in FY2023 *and* FY2026 |
+| 4 | `OC_UnauditedRevenue` | ~104k | Payee = `Customer_Business_Name`; **no FY2024 at all**; duplicated in FY2023 *and* FY2026 |
 | 5 | `OC_UnaudRev_vs_Exp` | 0 | Empty upstream; exposed with `status: empty` |
 
 `Fund` and `G_L_Account` are `"code : label"` strings and are split
 into `_code` / `_label` in every output. `Fiscal_Year` is stored as a
 **string**. `Location` is the vendor's billing city/state, not MOA
 geography. FY2026 is partial (through fiscal period 11 at the
-2026-11-16 snapshot) and absent from Procurement entirely.
+2026-11-24 snapshot) and absent from Procurement entirely.
 
 **FY2026 stores bare codes.** `Fund`, `G_L_Account` and
 `Business_Area` hold `'101000'`, `'0000200050'` and `'4000'` on

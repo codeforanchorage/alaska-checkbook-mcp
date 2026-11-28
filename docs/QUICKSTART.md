@@ -57,7 +57,7 @@ You'll see output like:
 ✅ Deployment complete!
 
 API Gateway URL (use for Claude Connectors):
-https://xxx.execute-api.us-east-1.amazonaws.com/staging/mcp
+https://xxx.execute-api.us-west-2.amazonaws.com/staging/mcp
 ```
 
 ## Step 4: Connect via Claude Connectors
@@ -118,19 +118,11 @@ duplicate-filter state and any known data gaps attached to the answer.
 
 **Solution:** Enable only ONE plugin in `config.yaml`. Disable all others.
 
-### Lambda URL Not Working
-
-**Check:**
-
-1. Lambda function exists in AWS Console
-2. Function URL is enabled
-3. Configuration is correct
-
 ### Claude Can't Connect
 
 **Check:**
 
-1. API Gateway or Lambda URL is correct (includes `/mcp`)
+1. The API Gateway URL is correct (includes `/mcp`)
 2. Connector is added in Settings → Connectors
 3. Connector is enabled for the conversation (click "+" → Connectors → toggle on)
 

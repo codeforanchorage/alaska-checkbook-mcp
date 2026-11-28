@@ -87,16 +87,16 @@ async def test_t1_list_tables(plugin):
 # ── T2/T3: table 0 duplicate split ────────────────────────────────────
 
 
-# Figures re-pinned 2026-11-17 to the 2026-11-16 snapshot (October: 341,225
-# / 28,044 + 4,736; August: 306,575 / 28,044 / FY2023 only). Expect them to move again at the next republish.
+# Figures re-pinned 2026-11-28 to the 2026-11-24 snapshot (2026-11-16:
+# 347,272 / 28,044 + 5,390; October: 341,225 / 28,044 + 4,736; August: 306,575 / 28,044 / FY2023 only). Expect them to move again at the next republish.
 
 
 async def test_t2_table0_dedup_count(plugin):
-    assert await plugin._fetch_count(0, "Duplicate = 'No'") == 347272
+    assert await plugin._fetch_count(0, "Duplicate = 'No'") == 349088
 
 
 async def test_t3_table0_duplicates_are_fy2023_and_fy2026(plugin):
-    assert await plugin._fetch_count(0, "Duplicate = 'Yes'") == 28044 + 5390
+    assert await plugin._fetch_count(0, "Duplicate = 'Yes'") == 28044 + 5576
     years = await plugin._fetch_distinct_values(
         0, "Fiscal_Year", where="Duplicate = 'Yes'"
     )
@@ -121,7 +121,7 @@ async def test_t3_table0_duplicates_are_fy2023_and_fy2026(plugin):
 
 async def test_t4_revenue_duplicates_two_years(plugin):
     """Regression guard against implementing dedup as an FY2023 filter."""
-    assert await plugin._fetch_count(4, "Duplicate = 'Yes'") == 20110 + 12796
+    assert await plugin._fetch_count(4, "Duplicate = 'Yes'") == 20110 + 13060
     years = await plugin._fetch_distinct_values(
         4, "Fiscal_Year", where="Duplicate = 'Yes'"
     )
@@ -205,19 +205,19 @@ async def test_t9b_union_vendor_through_escape_hatch(plugin):
 
 async def test_t10_chugach_counts(plugin):
     # See module docstring: the DEDUPLICATED count (live-verified
-    # 2026-11-17: 4,469; the raw count is 4,827. October: 4,270 / 4,620).
+    # 2026-11-28: 4,483; the raw count is 4,842. 2026-11-16: 4,469 / 4,827).
     text = await run(plugin, "search_by_vendor", {"name_contains": "chugach"})
-    assert re.search(r"across 4,469 rows", text)
+    assert re.search(r"across 4,483 rows", text)
     # Case-insensitive without UPPER(): same result for 'CHUGACH'.
     text_upper = await run(plugin, "search_by_vendor", {"name_contains": "CHUGACH"})
-    assert re.search(r"across 4,469 rows", text_upper)
+    assert re.search(r"across 4,483 rows", text_upper)
     # Pre-dedup (duplicates included) with the warning attached.
     text_dup = await run(
         plugin,
         "search_by_vendor",
         {"name_contains": "chugach", "include_duplicates": True},
     )
-    assert re.search(r"across 4,827 rows", text_dup)
+    assert re.search(r"across 4,842 rows", text_dup)
     assert "WARNING -- DUPLICATES INCLUDED" in text_dup
 
 
@@ -304,5 +304,5 @@ async def test_sanity_anchor_total_net(plugin):
     total_line = [ln for ln in text.splitlines() if ln.startswith("net_sum_Amount")]
     assert total_line, text
     value_line = text.splitlines()[text.splitlines().index(total_line[0]) + 1]
-    # 2026-11-16 snapshot (October: 9,446,845,871).
-    assert close_enough(money_in_line(value_line), 9_530_455_608)
+    # 2026-11-24 snapshot (2026-11-16: 9,530,455,608).
+    assert close_enough(money_in_line(value_line), 9_535_342_003)

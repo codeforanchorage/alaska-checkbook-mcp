@@ -10,7 +10,7 @@ Deployment script that validates configuration and deploys the MCP server to AWS
 
 **Usage:**
 ```bash
-./scripts/deploy.sh --environment <staging|prod> [--tfworkspace <name>] [--yes] [--allow-dirty]
+./scripts/deploy.sh --environment <staging|prod> [--tfworkspace <name>] [--yes] [--allow-dirty] [--create-workspace]
 ```
 
 **Options:**
@@ -19,8 +19,9 @@ Deployment script that validates configuration and deploys the MCP server to AWS
 |------|-------|----------|-------------|
 | `--environment` | `-e` | Yes | `staging` or `prod` |
 | `--tfworkspace` | `-w` | No | Terraform workspace name (default: `anchorage-checkbook-staging` or `anchorage-checkbook-prod`) |
-| `--yes` | | No | Apply the plan without the interactive confirmation |
+| `--yes` | `-y` | No | Apply the plan without the interactive confirmation |
 | `--allow-dirty` | | No | Package a working tree with uncommitted changes (emergencies only) |
+| `--create-workspace` | | No | Create the Terraform workspace if it does not exist (first deploy only; otherwise a missing workspace is an error, so a mistyped `-w` cannot start from empty state) |
 | `--help` | `-h` | No | Show help |
 
 **Examples:**

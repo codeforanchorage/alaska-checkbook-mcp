@@ -115,6 +115,12 @@ echo "Response:"
 echo "$LIST_RESPONSE" | jq '.'
 echo ""
 
+if [ -n "$(echo "$LIST_RESPONSE" | jq -r '.error // empty')" ]; then
+  echo -e "${YELLOW}tools/list returned an error:${NC}"
+  echo "$LIST_RESPONSE" | jq '.error'
+  exit 1
+fi
+
 # Extract tool names
 TOOL_COUNT=$(echo "$LIST_RESPONSE" | jq '.result.tools | length')
 echo -e "${GREEN}Found $TOOL_COUNT tools${NC}"
@@ -150,11 +156,17 @@ echo "Response:"
 echo "$CALL_RESPONSE" | jq '.'
 echo ""
 
-# Check for errors
+# Check for errors. A failed tool is reported INSIDE a successful JSON-RPC
+# result (isError: true), so a top-level .error alone is not enough.
 ERROR=$(echo "$CALL_RESPONSE" | jq -r '.error // empty')
+IS_ERROR=$(echo "$CALL_RESPONSE" | jq -r '.result.isError // false')
 if [ -n "$ERROR" ]; then
   echo -e "${YELLOW}Tool call returned an error:${NC}"
   echo "$CALL_RESPONSE" | jq '.error'
+  exit 1
+elif [ "$IS_ERROR" = "true" ]; then
+  echo -e "${YELLOW}Tool ran and reported a failure (isError: true):${NC}"
+  echo "$CALL_RESPONSE" | jq '.result.content'
   exit 1
 else
   echo -e "${GREEN}Tool call successful!${NC}"

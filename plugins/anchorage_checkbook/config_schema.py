@@ -37,8 +37,13 @@ class AnchorageCheckbookPluginConfig(BaseModel):
         default="Municipality of Anchorage",
         description="Name of the city/municipality (used in tool text)",
     )
+    # 20, not more: it must sit under the 28s Lambda timeout with room
+    # for the 5s startup metadata fetch (see the timeout ladder in CLAUDE.md).
     timeout: int = Field(
-        default=30, ge=1, le=300, description="HTTP request timeout in seconds"
+        default=20,
+        ge=1,
+        le=300,
+        description="Time budget for one whole tool call, in seconds",
     )
 
     @field_validator("service_url")

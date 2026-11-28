@@ -77,7 +77,7 @@ NET_NOTE = (
 )
 FY2026_PARTIAL_NOTE = (
     "FY2026 is partial and still being loaded (through fiscal period 11 "
-    "at the 2026-11-16 snapshot); never compare it to a full year "
+    "at the 2026-11-24 snapshot); never compare it to a full year "
     "without saying so."
 )
 REVENUE_FY2024_NOTE = (
@@ -86,7 +86,7 @@ REVENUE_FY2024_NOTE = (
     "revenue."
 )
 PROCUREMENT_FY2026_NOTE = (
-    "Procurement (table 3) has NO FY2026 rows at all at the 2026-11-16 "
+    "Procurement (table 3) has NO FY2026 rows at all at the 2026-11-24 "
     "snapshot (years present: 2018-2025), although the expenditure and "
     "revenue tables do. A FY2026 procurement figure of zero is ABSENT "
     "DATA, not zero purchasing."
@@ -104,7 +104,7 @@ VENDOR_NORMALIZATION_NOTE = (
     "spellings are listed separately and never silently merged."
 )
 REFUNDS_NOTE = (
-    "'Refunds' is a real Vendor_Name value (~3.9k rows) but it is an "
+    "'Refunds' is a real Vendor_Name value (~3.6k rows) but it is an "
     "accounting label, not a business entity."
 )
 
@@ -123,7 +123,7 @@ DUPLICATE_WARNING = (
     "rows more than once and flags the extra copies Duplicate='Yes' "
     "(whole-year shadow copies of FY2023 on most tables, plus a "
     "scattered share of FY2026 rows on the expenditure and revenue "
-    "tables, at the 2026-11-16 snapshot). Sums over this response "
+    "tables, at the 2026-11-24 snapshot). Sums over this response "
     "double-count those rows."
 )
 
@@ -204,7 +204,7 @@ BARE_CODE_NOTE = (
 )
 PAYROLL_FY2023_NOTE = (
     "Payroll FY2023 is loaded TWICE and neither copy is flagged: at the "
-    "2026-11-16 snapshot tables 1 and 2 hold two FY2023 source files "
+    "2026-11-24 snapshot tables 1 and 2 hold two FY2023 source files "
     "('...Payroll YTD.2023.xlsx' and '...Payroll.2023.xlsx') with "
     "identical totals, both Duplicate='No'. The default filter cannot "
     "remove them, so FY2023 payroll figures here are about DOUBLE the "
@@ -212,7 +212,7 @@ PAYROLL_FY2023_NOTE = (
     "group_by to see one copy."
 )
 REVENUE_FY2026_MIXED_NOTE = (
-    "Revenue FY2026 mixes TWO source files at the 2026-11-16 snapshot: "
+    "Revenue FY2026 mixes TWO source files at the 2026-11-24 snapshot: "
     "about 5,700 rows (~$1.03B of ~$2.24B net) come from "
     "'OD0605 Unaudited Revenue YTD.2024.xlsx' and are stored in the "
     "pre-2026 format. They are very likely the missing FY2024 revenue "
@@ -297,11 +297,11 @@ TABLES: Dict[int, TableInfo] = {
         code_label_fields=("Fund", "G_L_Account"),
         entity_field="Vendor_Name",
         caveats=(
-            "~70k rows (post-dedup) have a NULL or BLANK Vendor_Name -- "
+            "~73k rows (post-dedup) have a NULL or BLANK Vendor_Name -- "
             "journal entries, fund transfers, and accounting lines, not "
             "vendor payments (FY2026 rows carry '' where earlier years "
             "carry NULL). Vendor-facing tools exclude both forms.",
-            "'Refunds' is a real non-vendor Vendor_Name label (~3.9k "
+            "'Refunds' is a real non-vendor Vendor_Name label (~3.6k "
             "rows); it is included in vendor results but is not a "
             "business entity.",
             NET_NOTE,
@@ -427,7 +427,7 @@ TABLES: Dict[int, TableInfo] = {
             "FY2025 totals ~$1.18B vs $310-530M in every other year -- "
             "likely a bulk encumbrance load. Flag it in any Procurement "
             "time series.",
-            "No FY2026 rows at all at the 2026-11-16 snapshot (years "
+            "No FY2026 rows at all at the 2026-11-24 snapshot (years "
             "2018-2025), although the expenditure and revenue tables "
             "have FY2026 -- a FY2026 procurement figure is absent data, "
             "not zero.",
@@ -571,7 +571,7 @@ class AnchorageCheckbookPlugin(MCPPlugin):
     plugin_type = PluginType.OPEN_DATA
     # One fork, one plugin: the plugin has no release cycle apart from the
     # server, so this equals server_version in the config (pinned by a test).
-    plugin_version = "1.3.2"
+    plugin_version = "1.3.3"
 
     # Retry policy for transient ArcGIS failures (same policy as the
     # parcels plugin, copied per the one-fork-one-server doctrine).
@@ -630,7 +630,7 @@ class AnchorageCheckbookPlugin(MCPPlugin):
         self._date_fields: Dict[int, set] = {}
         # ETL snapshot date per table (trap 2.3: PubDate is provenance,
         # not transaction time). Filled lazily, one query per table per
-        # process lifetime.
+        # shared-state lifetime (SHARED_STATE_TTL_S).
         self._pubdate_cache: Dict[int, Optional[str]] = {}
         # A FAILED probe is not cached like an answer: it is only held
         # off until this monotonic time, then retried.
@@ -729,10 +729,10 @@ class AnchorageCheckbookPlugin(MCPPlugin):
         """The HTTP client, created on first use.
 
         Building one loads the CA bundle into a TLS context, which costs
-        tens to hundreds of milliseconds, and the Lambda adapter builds a
-        new plugin for every request. Requests that never reach the
-        upstream (ping, tools/list, a rejected argument) should not pay
-        for it.
+        tens to hundreds of milliseconds. A cold start that never reaches
+        the upstream (ping, tools/list, a rejected argument) should not
+        pay for it; after the first use the client is kept for as long as
+        the plugin object is.
         """
         if self.client is None:
             timeout = self.plugin_config.timeout if self.plugin_config else 30
@@ -796,7 +796,7 @@ class AnchorageCheckbookPlugin(MCPPlugin):
         """Resolve and validate a caller-supplied table id."""
         try:
             tid = int(table_id)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             tid = -1
         info = TABLES.get(tid)
         if info is None:
@@ -854,7 +854,7 @@ class AnchorageCheckbookPlugin(MCPPlugin):
         be able to tell which it got -- silence would read as "no
         filtering happened".
         """
-        if bool(args.get("include_duplicates", False)):
+        if self._bool_arg(args, "include_duplicates"):
             return None, self._caveat(
                 CAVEAT_DUPLICATES_INCLUDED,
                 DUPLICATE_WARNING,
@@ -865,7 +865,7 @@ class AnchorageCheckbookPlugin(MCPPlugin):
             "Duplicate='No' was applied by default: the upstream ETL "
             "loads some rows more than once and flags the extra copies "
             "(whole-year shadow copies of FY2023 on most tables, plus a "
-            "scattered share of FY2026 rows, at the 2026-11-16 "
+            "scattered share of FY2026 rows, at the 2026-11-24 "
             "snapshot). Totals here will NOT match the public MOA Open "
             "Checkbook dashboard unless that user filters the same "
             "column.",
@@ -1054,8 +1054,28 @@ class AnchorageCheckbookPlugin(MCPPlugin):
         copies '141000 : Anchorage Roads & Drainage SA' out of a result
         and passes it back as the filter must reach FY2026 too.
         """
+        if (
+            field_name == "G_L_Account"
+            and value.isdigit()
+            and len(value) == GL_PADDED_WIDTH
+            and value.lstrip("0")
+        ):
+            # A zero-padded code copied from a FY2026 expenditure row
+            # ('0000200050'): matched as typed it reaches only that one
+            # storage form. The unpadded code is a substring of all three.
+            value = value.lstrip("0")
         base = self._contains_clause(field_name, value)
         needle = value.lower()
+        labels = self._code_labels(field_name)
+        if field_name == "Business_Area":
+            # Business_Area is the one coded field whose earlier-years
+            # form does not contain the code: '4000' is 'Police
+            # Department' before FY2026. A code fragment therefore has to
+            # add the department NAMES, or it reaches FY2026 alone.
+            names = sorted({label for code, label in labels.items() if needle in code})
+            if names:
+                in_list = ", ".join(self._sql_quote(n) for n in names)
+                base = f"{base} OR {field_name} IN ({in_list})"
         codes = sorted(
             code
             for code, label in self._code_labels(field_name).items()
@@ -1352,8 +1372,33 @@ class AnchorageCheckbookPlugin(MCPPlugin):
             raw = default
         try:
             return int(raw)
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, OverflowError) as exc:
             raise ToolInputError(f"{name} must be an integer (got {raw!r})") from exc
+
+    @staticmethod
+    def _bool_arg(args: Dict[str, Any], name: str, default: bool = False) -> bool:
+        """Read a boolean argument strictly.
+
+        bool() on the raw value turns the STRING "false" into True, and
+        nothing upstream of the plugin checks argument types. On
+        include_duplicates that silently disabled the duplicate filter
+        for a caller who asked for the opposite, so a string is accepted
+        only when it spells a boolean and anything else is refused.
+        """
+        raw = args.get(name)
+        if raw is None:
+            return default
+        if isinstance(raw, bool):
+            return raw
+        if isinstance(raw, str):
+            text = raw.strip().lower()
+            if text in ("true", "1", "yes"):
+                return True
+            if text in ("false", "0", "no", ""):
+                return False
+        elif isinstance(raw, int) and raw in (0, 1):
+            return bool(raw)
+        raise ToolInputError(f"{name} must be true or false (got {raw!r})")
 
     @staticmethod
     def _float_arg(args: Dict[str, Any], name: str, default: Any = None) -> float:
@@ -1363,7 +1408,7 @@ class AnchorageCheckbookPlugin(MCPPlugin):
             raw = default
         try:
             return float(raw)
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, OverflowError) as exc:
             raise ToolInputError(f"{name} must be a number (got {raw!r})") from exc
 
     @staticmethod
@@ -1384,7 +1429,7 @@ class AnchorageCheckbookPlugin(MCPPlugin):
         """Trap 2.2 -- Month_Fiscal_Period runs 1-16, not 1-12."""
         try:
             period = int(value)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             raise ToolInputError(
                 f"fiscal_period must be an integer 1-16 (got {value!r}). {PERIOD_NOTE}"
             )
@@ -1413,7 +1458,7 @@ class AnchorageCheckbookPlugin(MCPPlugin):
     def _escape_like(cls, value: str) -> Tuple[str, bool]:
         """(pattern body, needs_escape_clause) for a LIKE fragment.
 
-        '%' and '_' in a fragment are DATA, not wildcards: without this,
+        '%', '_' and '[' in a fragment are DATA, not wildcards: without this,
         'A_1' also matches 'AB1' and '100%' matches every '100...'. They
         are escaped, and the caller adds an ESCAPE clause only when
         something was escaped, so the ordinary fragment produces exactly
@@ -1422,12 +1467,16 @@ class AnchorageCheckbookPlugin(MCPPlugin):
         """
         text = str(value)
         esc = cls.LIKE_ESCAPE
-        needs = any(ch in text for ch in ("%", "_", esc))
+        needs = any(ch in text for ch in ("%", "_", "[", esc))
         if needs:
+            # '[' opens a character class on this backend (verified live
+            # 2026-11-28: '%[bc]hugach elec%' matched Chugach Electric),
+            # so it is data too. ']' alone is literal and needs nothing.
             text = (
                 text.replace(esc, esc + esc)
                 .replace("%", esc + "%")
                 .replace("_", esc + "_")
+                .replace("[", esc + "[")
             )
         return text.replace("'", "''"), needs
 
@@ -1561,6 +1610,20 @@ class AnchorageCheckbookPlugin(MCPPlugin):
             for entry in validated.split(","):
                 self._check_field_exists(info, entry.split()[0], "order_by")
         return validated
+
+    @staticmethod
+    def _paging_order(order_by: str) -> str:
+        """The ORDER BY actually sent for a row listing.
+
+        OBJECTID is appended as the last key so the order is TOTAL. Rows
+        are paged with resultOffset, and `Amount DESC` alone leaves equal
+        amounts in no fixed order: two pages could each hold, or each
+        miss, the same row.
+        """
+        keys = [k for k in (order_by or "").split(",") if k.strip()]
+        if not any(k.split()[0] == "OBJECTID" for k in keys):
+            keys.append("OBJECTID")
+        return ",".join(keys)
 
     def _validate_raw_where(self, info: TableInfo, raw_where: str) -> str:
         """Full validation pipeline for the query_checkbook escape
@@ -1933,6 +1996,37 @@ class AnchorageCheckbookPlugin(MCPPlugin):
             return f"limit={limit} (requested {requested}, clamped)"
         return f"limit={limit}"
 
+    # An IN (...) list longer than this is shortened wherever a WHERE is
+    # ECHOED (never where it is sent).
+    WHERE_ECHO_MAX_IN_ITEMS = 12
+    _IN_LIST_RE = re.compile(r"IN \(('(?:[^']|'')*'(?:, '(?:[^']|'')*')*)\)")
+    _IN_ITEM_RE = re.compile(r"'(?:[^']|'')*'")
+
+    @classmethod
+    def _echo_where(cls, where: Optional[str]) -> Optional[str]:
+        """The WHERE as reported back to the caller.
+
+        A label filter can expand to an IN list of every code carrying
+        that label: gl_account='e' is 1,210 quoted codes, about 15 KB,
+        and it was echoed twice (provenance line and structured query).
+        The echo keeps the first few items and says how many were left
+        out; the query itself is sent in full.
+        """
+        if not where:
+            return where
+
+        def shorten(match: "re.Match[str]") -> str:
+            items = cls._IN_ITEM_RE.findall(match.group(1))
+            keep = cls.WHERE_ECHO_MAX_IN_ITEMS
+            if len(items) <= keep:
+                return match.group(0)
+            return (
+                f"IN ({', '.join(items[:keep])}, "
+                f"... {len(items) - keep:,} more values not shown)"
+            )
+
+        return cls._IN_LIST_RE.sub(shorten, where)
+
     def _provenance_footer(
         self,
         info: TableInfo,
@@ -1955,7 +2049,7 @@ class AnchorageCheckbookPlugin(MCPPlugin):
         ]
         query_parts = []
         if where is not None:
-            query_parts.append(f"where={where!r}")
+            query_parts.append(f"where={self._echo_where(where)!r}")
         if limit is not None:
             query_parts.append(self._limit_echo(limit, requested))
         if query_parts:
@@ -2011,7 +2105,7 @@ class AnchorageCheckbookPlugin(MCPPlugin):
             "table": info.id,
             "table_name": info.name,
             "duplicate_filter": dedup_caveat["duplicate_filter"],
-            "where": where,
+            "where": self._echo_where(where),
             "fiscal_year": (
                 self._validate_fiscal_year(year) if year is not None else None
             ),
@@ -2125,6 +2219,7 @@ class AnchorageCheckbookPlugin(MCPPlugin):
         offset: Optional[int] = None,
         pubdate: Optional[str] = None,
         no_match_note: Optional[str] = None,
+        more_rows: bool = False,
     ) -> Tuple[str, Dict[str, Any]]:
         """Assemble a row-listing response.
 
@@ -2144,14 +2239,25 @@ class AnchorageCheckbookPlugin(MCPPlugin):
         lines: List[str] = []
         if heading:
             lines += [heading, ""]
-        truncated = (
+        # `more_rows` is the service's own exceededTransferLimit flag for
+        # the page fetched. It is the only evidence of truncation when the
+        # count query failed: without it a capped listing with no total
+        # read as a complete one.
+        uncounted = bool(records) and total_count is None and more_rows
+        truncated = uncounted or (
             bool(records) and total_count is not None and total_count > len(records)
         )
-        banner = (
-            self._truncation_banner(len(records), total_count, limit)
-            if truncated
-            else None
-        )
+        banner = None
+        if uncounted:
+            banner = (
+                f"**TRUNCATED:** showing {len(records):,} rows "
+                f"(limit={limit}) and MORE MATCH, but the total could not "
+                f"be counted on this call. The rows shown are a SAMPLE -- "
+                f"do not sum or count them as if complete. Call again for "
+                f"the total, narrow the filters, or page with offset."
+            )
+        elif truncated:
+            banner = self._truncation_banner(len(records), total_count, limit)
         if banner:
             # The truncation warning is a caveat too, so a caller that
             # only reads the structured half cannot miss that `rows` is
@@ -3133,7 +3239,7 @@ class AnchorageCheckbookPlugin(MCPPlugin):
 
     async def _get_line_items(self, args: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
         info = self._table_info(args.get("table"))
-        include_dup = bool(args.get("include_duplicates", False))
+        include_dup = self._bool_arg(args, "include_duplicates")
         dedup_clause, dedup_caveat = self._dedup_parts(args)
         clauses, years = self._structured_where(info, args)
         where = self._combine_where(dedup_clause, *clauses)
@@ -3150,9 +3256,9 @@ class AnchorageCheckbookPlugin(MCPPlugin):
             out_fields,
             limit,
             offset=offset,
-            order_by=order_by or None,
+            order_by=self._paging_order(order_by),
         )
-        (records, _), total = await asyncio.gather(
+        (records, more_rows), total = await asyncio.gather(
             records_task, self._fetch_count(info.id, where)
         )
         records, bare_seen = self._resolve_bare_codes(records)
@@ -3206,9 +3312,12 @@ class AnchorageCheckbookPlugin(MCPPlugin):
             args=args,
             offset=offset,
             pubdate=await self._pubdate_snapshot(info.id),
+            more_rows=more_rows,
         )
         remaining = None if total is None else total - (offset + len(records))
-        if remaining is not None and remaining > 0:
+        if (remaining is not None and remaining > 0) or (
+            total is None and more_rows and records
+        ):
             text += (
                 f"\n**MORE PAGES AVAILABLE:** call get_line_items again "
                 f"with offset={offset + len(records)} (same filters) "
@@ -3311,6 +3420,9 @@ class AnchorageCheckbookPlugin(MCPPlugin):
                 lines.extend(self._format_table(display, info.id))
             else:
                 for v in values:
+                    if field_name == info.entity_field and self._is_blank_payee(v):
+                        lines.append(f"- {NULL_PAYEE_LABEL}")
+                        continue
                     lines.append(f"- {self._render_value(info.id, field_name, v)}")
         pubdate = await self._pubdate_snapshot(info.id)
         lines += [
@@ -3371,7 +3483,7 @@ class AnchorageCheckbookPlugin(MCPPlugin):
                 "the structured tools (spending_stats, get_line_items) "
                 "when they can express your filter."
             )
-        include_dup = bool(args.get("include_duplicates", False))
+        include_dup = self._bool_arg(args, "include_duplicates")
         user_where = self._validate_raw_where(info, raw_where)
         dedup_clause, dedup_caveat = self._dedup_parts(args)
         where = self._combine_where(dedup_clause, user_where)
@@ -3388,9 +3500,9 @@ class AnchorageCheckbookPlugin(MCPPlugin):
             out_fields,
             limit,
             offset=offset,
-            order_by=order_by or None,
+            order_by=self._paging_order(order_by),
         )
-        (records, _), total = await asyncio.gather(
+        (records, more_rows), total = await asyncio.gather(
             records_task, self._fetch_count(info.id, where)
         )
         records, bare_seen = self._resolve_bare_codes(records)
@@ -3445,9 +3557,12 @@ class AnchorageCheckbookPlugin(MCPPlugin):
             args={},
             offset=offset,
             pubdate=await self._pubdate_snapshot(info.id),
+            more_rows=more_rows,
         )
         remaining = None if total is None else total - (offset + len(records))
-        if remaining is not None and remaining > 0:
+        if (remaining is not None and remaining > 0) or (
+            total is None and more_rows and records
+        ):
             text += (
                 f"\n**MORE PAGES AVAILABLE:** call query_checkbook "
                 f"again with offset={offset + len(records)} (same "
@@ -3592,7 +3707,9 @@ class AnchorageCheckbookPlugin(MCPPlugin):
                 "type": ["string", "null"],
                 "description": (
                     "The EFFECTIVE WHERE clause, including the injected "
-                    "duplicate filter."
+                    "duplicate filter. A long IN (...) list of codes is "
+                    "shortened here and says how many values were left "
+                    "out; the query ran with all of them."
                 ),
             },
             "fiscal_year": {
@@ -4023,7 +4140,7 @@ class AnchorageCheckbookPlugin(MCPPlugin):
                 "upstream; converted automatically.) Coverage gaps: "
                 "Revenue has no FY2024; Procurement has no FY2026; "
                 "FY2026 is partial elsewhere (through period 11 at the "
-                "2026-11-16 snapshot)."
+                "2026-11-24 snapshot)."
             ),
         }
         fiscal_period_schema = {

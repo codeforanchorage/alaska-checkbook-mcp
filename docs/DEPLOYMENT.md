@@ -1,123 +1,152 @@
 # Deployment Guide
 
-Deploy OpenContext to AWS Lambda. See [Getting Started](GETTING_STARTED.md) for the quick path.
+How this server is deployed to AWS Lambda behind API Gateway. See
+[Getting Started](GETTING_STARTED.md) for the short path and
+[Security](SECURITY.md) for the model the settings below implement.
 
 ## Prerequisites
 
-- AWS account, AWS CLI configured
+- AWS account and the AWS CLI, configured (`aws configure`)
 - Terraform >= 1.0
-- Python 3.11+
+- Python 3.11+ (the Lambda runtime is 3.14, which is what CI tests)
+- `uv` on PATH or installed as `python -m uv`, so the package is built
+  from `uv.lock`. Without it the script falls back to `requirements.txt`
+  with a warning and marks the build unlocked.
 
-## AWS Permissions
+## Deploying
 
-- Lambda (create, update functions)
-- IAM (roles, policies)
-- CloudWatch Logs
-- API Gateway / Lambda Function URLs
-
-## Deployment
+`./scripts/deploy.sh` is the only supported path. It validates the config,
+builds the package from `uv.lock`, selects the Terraform workspace and
+tfvars file for the environment, shows the plan, and applies only after
+you confirm (`--yes` skips the prompt).
 
 ```bash
-# Configure AWS
-aws configure
-
-# Create config from the tracked copy (if needed)
-cp config-anchorage-checkbook.yaml config.yaml
-
-# Deploy (validates config, packages, deploys). The working tree must be
-# committed: deploy.sh refuses uncommitted changes.
+cp config-anchorage-checkbook.yaml config.yaml   # once; the two must stay identical
 ./scripts/deploy.sh --environment staging
+python scripts/smoke_prod.py <staging-url>
+
+./scripts/deploy.sh --environment prod
+python scripts/smoke_prod.py                     # no argument = prod
 ```
 
-### Manual Terraform
+`--environment` is required. Three rules the script enforces:
 
-First-time: bootstrap the S3 backend (run once). See [terraform/bootstrap/README.md](../terraform/bootstrap/README.md):
+- **`config.yaml` must equal `config-anchorage-checkbook.yaml`.** The
+  shipped file is gitignored, so the script compares the two and stops if
+  they differ.
+- **The working tree must be a commit.** Commit first, then deploy;
+  `--allow-dirty` is for emergencies.
+- **Dependencies come from `uv.lock`.** To move one: `uv lock --upgrade`,
+  run the tests, commit the lock, deploy.
 
-```bash
-cd terraform/bootstrap
-terraform init && terraform apply
-```
+Every package carries `BUILD_INFO.json` (`commit`, `dirty`, `locked`). To
+see what an environment runs, read that file out of the deployed zip
+(`aws lambda get-function --query Code.Location`).
 
-Then deploy:
+### Do not run Terraform by hand
+
+A bare `terraform plan` inside `terraform/aws/` selects no workspace and
+no tfvars file, so `lambda_name` falls back to its default and the plan
+proposes to rename or recreate every resource. It also reads the stale
+`terraform/aws/config.yaml`, which is a build artifact that `deploy.sh`
+overwrites. Go through the script, including for a plan you only want to
+read.
+
+## Deploying your own copy
+
+The Terraform here is wired to the Code for Anchorage AWS account. A fork
+deploying elsewhere has to replace four things before the first deploy:
+
+| What | Where | Why it will not work as shipped |
+|---|---|---|
+| State backend | `terraform/aws/backend.tf` | Points at a private S3 bucket shared by the Anchorage MCP servers. Create your own bucket (see [terraform/bootstrap](../terraform/bootstrap/README.md)) and write your own `backend.tf`. |
+| WAF | `use_shared_waf` in both tfvars files | `true` reads a web ACL ARN from an SSM parameter that another repository creates. Set it to `false` to get a dedicated ACL. |
+| Access logging | `terraform/aws/api_gateway.tf` | Stage access logs need the account-level API Gateway CloudWatch role, which is created outside this repo. |
+| Names and addresses | `terraform/aws/*.tfvars` | `lambda_name`, `custom_domain` and `alarm_sns_topic_arn` are this deployment's own. |
+
+Running the server locally needs none of this: see
+[Getting Started](GETTING_STARTED.md).
+
+## Endpoint
+
+One public route, `POST /mcp`, on API Gateway. There is no Lambda
+Function URL and no API key on this route.
 
 ```bash
 cd terraform/aws
-terraform init
-terraform plan -var="config_file=config.yaml"
-terraform apply
+terraform workspace select anchorage-checkbook-staging   # or -prod
+terraform output -raw api_gateway_url                    # includes /mcp
 ```
 
-The deploy script copies `config.yaml` into `terraform/aws/` before running Terraform. For manual runs, ensure `config.yaml` exists in the project root or pass the correct path.
+Limits, per environment (`terraform/aws/<env>.tfvars`):
 
-## Endpoints
+| Setting | Staging | Prod |
+|---|---|---|
+| API Gateway throttle (sustained / burst, req/s) | 5 / 10 | 15 / 30 |
+| Lambda reserved concurrency | 5 | 30 |
+| WAF per-IP limit (requests per 5 minutes) | 300 | 300, set on the shared ACL |
 
-| Endpoint | Use Case | Auth |
-|----------|----------|------|
-| **API Gateway** | Production | Rate limiting, daily quota |
-| **Lambda Function URL** | Testing | None |
-
-### Get URLs
-
-```bash
-cd terraform/aws
-terraform output -raw api_gateway_url   # Production (includes /mcp)
-terraform output -raw lambda_url      # Testing
-```
-
-### API Gateway
-
-- **Rate limit:** 100 burst, 50 sustained req/s (configurable via Terraform variables)
-- **Daily quota:** 1000 requests/day (configurable via `api_quota_limit`)
-- **Stage name:** Default is `staging`; URL format: `https://...execute-api.region.amazonaws.com/staging/mcp`
-- **429** when exceeded
-- Use for production; Lambda URL has no auth
+A throttled request gets HTTP 429. `api_quota_limit` is a daily quota for
+the optional API-key route (`enable_gcc_route`, off here); it does not
+apply to the public route.
 
 ## Configuration
 
-`config.yaml` ships **inside** the Lambda package and is read at runtime; it is not passed through the `OPENCONTEXT_CONFIG` env var, which AWS caps at 4 KB. Edit `config-anchorage-checkbook.yaml`, copy it to `config.yaml` (the two must stay byte-identical), commit, and run `./scripts/deploy.sh -e <staging|prod>` to update.
+`config.yaml` ships **inside** the Lambda package and is read at runtime;
+it is not passed through the `OPENCONTEXT_CONFIG` environment variable,
+which AWS caps at 4 KB. To change it: edit
+`config-anchorage-checkbook.yaml`, copy it to `config.yaml`, commit, and
+deploy.
 
-### Lambda Settings (in config.yaml)
+Two sizing values are read from `config.yaml` in preference to the tfvars,
+and because one config file feeds both environments they apply to staging
+and prod alike:
 
 ```yaml
 aws:
-  region: "us-east-1"
-  lambda_name: "my-mcp-server"   # Optional; defaults from server_name
-  lambda_memory: 512             # 128–10240 MB
-  lambda_timeout: 120            # 1–900 seconds
+  lambda_memory: 512
+  lambda_timeout: 28
 ```
+
+`lambda_timeout` cannot usefully be raised. Each layer of the ladder must
+sit under the one above it:
+
+| Layer | Value | Why |
+|---|---|---|
+| API Gateway integration | 29s | hard REST limit, not adjustable |
+| Lambda (`lambda_timeout`) | 28s | self-terminates before the gateway gives up |
+| Plugin (`plugins.anchorage_checkbook.timeout`) | 20s | budget for a whole tool call, so a hung upstream returns a readable error |
+
+`aws.lambda_name` in `config.yaml` does **not** choose the function or the
+environment; the tfvars file selected by `--environment` does.
 
 ## Monitoring
 
-- **CloudWatch Logs:** `/aws/lambda/<function-name>`, 14-day retention
-- **Tail logs:** `aws logs tail /aws/lambda/my-mcp-server --follow`
-
-## Updating & Cleanup
-
-**Update:** Change code/config, run `./scripts/deploy.sh` again.
-
-**Destroy:**
-```bash
-cd terraform/aws
-terraform destroy -var="config_file=config.yaml"
-```
-
-## Cost (us-east-1)
-
-- Lambda: ~$0.20/1M requests, ~$0.0000166667/GB-second
-- Function URL: Free
-- Example: 100K req/month, 512 MB, 1s avg ≈ **$1/month**
+- **Lambda logs:** `/aws/lambda/<function-name>`, 14-day retention.
+  `aws logs tail /aws/lambda/anchorage-checkbook-mcp-prod --follow`
+- **API Gateway access logs:** 30-day retention.
+- **CloudWatch alarms** are created only when `alarm_sns_topic_arn` is
+  set, which it is for prod and not for staging.
 
 ## Troubleshooting
 
-| Issue | Solution |
-|-------|----------|
-| Multiple plugins | Enable only ONE in `config.yaml` |
-| Lambda timeout | Increase `lambda_timeout` |
-| 500 error | Check CloudWatch logs, validate config |
-| High cost | Reduce `lambda_memory`, review usage |
+| Issue | What to check |
+|---|---|
+| "Multiple Plugins Enabled" | Enable exactly one plugin in `config.yaml`. |
+| Script stops on the config comparison | `cp config-anchorage-checkbook.yaml config.yaml` |
+| Script refuses a dirty tree | Commit, then deploy. |
+| A tool call reports the upstream did not answer in time | The MOA service is slow or down; the 20s budget is working as intended. Retry. Do not raise `lambda_timeout`. |
+| HTTP 500 | CloudWatch logs for the function. |
+| HTTP 403 from a browser client | The `Origin` is not on the allowlist. See [Security](SECURITY.md). |
 
-## Security
+## Removing a deployment
 
-- Use API Gateway for production (rate limiting, quota)
-- Lambda URL is public—testing only
-- Store secrets in env vars, not code
+There is no destroy command in the script, on purpose. Select the
+workspace and pass the same tfvars file the deploy used, and read the plan
+before confirming:
+
+```bash
+cd terraform/aws
+terraform workspace select anchorage-checkbook-staging
+terraform destroy -var-file=staging.tfvars
+```

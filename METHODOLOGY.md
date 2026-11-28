@@ -37,6 +37,12 @@ fiscal period 11. Two load errors that the flag does **not** mark
 were found at this snapshot, so the default filter cannot correct
 them and the tools attach a `KNOWN_GAP` caveat instead:
 
+Re-verified again 2026-11-28 against the **2026-11-24 snapshot**: an
+incremental load, with every finding above unchanged (table 0: 28,044 +
+5,576 `'Yes'` rows; table 1: 57,086; table 4: 20,110 + 13,060; FY2026
+still through fiscal period 11, apart from two net-zero rows in
+period 12 on table 0).
+
 - **Payroll FY2023 is loaded twice** on tables 1 and 2: two source
   files (`…Payroll YTD.2023.xlsx`, `…Payroll.2023.xlsx`), 9,496 rows
   and $423,380,749 each, both `Duplicate='No'`. FY2023 payroll reads

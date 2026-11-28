@@ -11,6 +11,8 @@ import sys
 import urllib.error
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 import stdio_bridge
 
 
@@ -33,6 +35,37 @@ def run_bridge(stdin_bytes, urlopen):
     ):
         stdio_bridge.main()
     return sent, [json.loads(line) for line in out.getvalue().splitlines()]
+
+
+@pytest.mark.parametrize(
+    "given",
+    [
+        "https://example.com/staging",
+        "https://example.com/staging/",
+        "https://example.com/staging/mcp",
+        "https://example.com/staging/mcp/",
+    ],
+)
+def test_url_gets_exactly_one_mcp_suffix(given):
+    seen = []
+
+    def urlopen(req, timeout=None):
+        seen.append(req.full_url)
+        resp = MagicMock()
+        resp.read.return_value = b'{"jsonrpc":"2.0","id":1,"result":{}}'
+        resp.__enter__.return_value = resp
+        return resp
+
+    fake_stdin = MagicMock()
+    fake_stdin.buffer = io.BytesIO(b'{"jsonrpc":"2.0","id":1,"method":"ping"}\n')
+    with (
+        patch.object(sys, "stdin", fake_stdin),
+        patch.object(sys, "stdout", io.StringIO()),
+        patch.object(sys, "argv", ["stdio_bridge.py", given]),
+        patch.object(stdio_bridge.urllib.request, "urlopen", urlopen),
+    ):
+        stdio_bridge.main()
+    assert seen == ["https://example.com/staging/mcp"]
 
 
 def ok_response(payload):
