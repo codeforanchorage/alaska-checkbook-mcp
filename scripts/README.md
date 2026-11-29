@@ -10,7 +10,7 @@ Deployment script that validates configuration and deploys the MCP server to AWS
 
 **Usage:**
 ```bash
-./scripts/deploy.sh --environment <staging|prod> [--tfworkspace <name>] [--yes] [--allow-dirty] [--create-workspace]
+bash scripts/deploy.sh --environment <staging|prod> [--tfworkspace <name>] [--yes] [--allow-dirty] [--create-workspace]
 ```
 
 **Options:**
@@ -18,7 +18,7 @@ Deployment script that validates configuration and deploys the MCP server to AWS
 | Flag | Short | Required | Description |
 |------|-------|----------|-------------|
 | `--environment` | `-e` | Yes | `staging` or `prod` |
-| `--tfworkspace` | `-w` | No | Terraform workspace name (default: `anchorage-checkbook-staging` or `anchorage-checkbook-prod`) |
+| `--tfworkspace` | `-w` | No | Terraform workspace name (default: `alaska-checkbook-staging` or `alaska-checkbook-prod`) |
 | `--yes` | `-y` | No | Apply the plan without the interactive confirmation |
 | `--allow-dirty` | | No | Package a working tree with uncommitted changes (emergencies only) |
 | `--create-workspace` | | No | Create the Terraform workspace if it does not exist (first deploy only; otherwise a missing workspace is an error, so a mistyped `-w` cannot start from empty state) |
@@ -26,16 +26,17 @@ Deployment script that validates configuration and deploys the MCP server to AWS
 
 **Examples:**
 ```bash
-./scripts/deploy.sh --environment staging
-./scripts/deploy.sh -e prod
-./scripts/deploy.sh --environment staging --yes
+bash scripts/deploy.sh --environment staging
+bash scripts/deploy.sh -e prod
+bash scripts/deploy.sh --environment staging --yes
 ```
 
 **What it does:**
 - Refuses a working tree with uncommitted changes, so the live code always matches a commit
 - Validates that exactly ONE plugin is enabled
+- Requires `data/alaska_checkbook.sqlite`, checks it with `check_snapshot.py`, prints the fiscal years about to go live, and packages it
 - Packages the code for Lambda deployment, installing the versions in `uv.lock` when `uv` is available
-- Writes `BUILD_INFO.json` (commit, dirty, locked) into the package
+- Writes `BUILD_INFO.json` (commit, dirty, locked, snapshot_pulled_at) into the package
 - Selects (or creates) the specified Terraform workspace
 - Deploys to AWS using Terraform
 - Outputs the API Gateway URL
@@ -44,7 +45,32 @@ Deployment script that validates configuration and deploys the MCP server to AWS
 - Python 3.11+
 - AWS CLI configured
 - Terraform installed
-- Valid `config.yaml` in project root (`cp config-anchorage-checkbook.yaml config.yaml`)
+- Valid `config.yaml` in project root (`Copy-Item config-alaska-checkbook.yaml config.yaml`)
+- A built snapshot (`python scripts/build_snapshot.py`)
+- Git Bash on Windows: `bash scripts/deploy.sh -e staging`
+
+### `build_snapshot.py`
+
+Builds or refreshes `data/alaska_checkbook.sqlite` from Checkbook Alaska. Run it before the first local start, and monthly after the portal updates.
+
+```powershell
+python scripts/build_snapshot.py
+python scripts/build_snapshot.py --from-csv data\raw\expense_details_fy2027_2026-11-29.csv.gz
+```
+
+- Pulls the whole dataset (about four sequential, identified requests)
+- Fails, changing nothing, unless rows loaded equal the portal's count and net totals agree to the cent
+- Replaces only the fiscal years in the pull; every other year held is kept
+- Saves the raw pull to `data/raw/` as gzipped CSV. Back these up: `data/` is not in git, and the portal drops each fiscal year in July
+- `--allow-shrink` lets a pull replace a year with under half its held rows
+
+### `check_snapshot.py`
+
+Checks that a snapshot file is readable and that its per-year totals match its rows, and prints what it holds. `deploy.sh` runs it before packaging.
+
+```powershell
+python scripts/check_snapshot.py data\alaska_checkbook.sqlite
+```
 
 ### `local_server.py`
 
@@ -52,7 +78,7 @@ Local development server for testing the MCP server without deploying to Lambda.
 
 **Usage:**
 ```bash
-python3 scripts/local_server.py
+python scripts/local_server.py
 ```
 
 **What it does:**
@@ -69,7 +95,32 @@ python3 scripts/local_server.py
 **Requirements:**
 - Python 3.11+
 - `aiohttp` package (`pip install aiohttp`)
-- Valid `config.yaml` in project root (`cp config-anchorage-checkbook.yaml config.yaml`)
+- Valid `config.yaml` in project root (`Copy-Item config-alaska-checkbook.yaml config.yaml`)
+- A built snapshot (`python scripts/build_snapshot.py`)
+- Git Bash on Windows: `bash scripts/deploy.sh -e staging`
+
+### `build_snapshot.py`
+
+Builds or refreshes `data/alaska_checkbook.sqlite` from Checkbook Alaska. Run it before the first local start, and monthly after the portal updates.
+
+```powershell
+python scripts/build_snapshot.py
+python scripts/build_snapshot.py --from-csv data\raw\expense_details_fy2027_2026-11-29.csv.gz
+```
+
+- Pulls the whole dataset (about four sequential, identified requests)
+- Fails, changing nothing, unless rows loaded equal the portal's count and net totals agree to the cent
+- Replaces only the fiscal years in the pull; every other year held is kept
+- Saves the raw pull to `data/raw/` as gzipped CSV. Back these up: `data/` is not in git, and the portal drops each fiscal year in July
+- `--allow-shrink` lets a pull replace a year with under half its held rows
+
+### `check_snapshot.py`
+
+Checks that a snapshot file is readable and that its per-year totals match its rows, and prints what it holds. `deploy.sh` runs it before packaging.
+
+```powershell
+python scripts/check_snapshot.py data\alaska_checkbook.sqlite
+```
 
 **Testing:**
 ```bash
@@ -96,7 +147,7 @@ Test script for Streamable HTTP transport. Tests the full MCP lifecycle.
 **What it tests:**
 1. Initialize connection and extract session ID
 2. List available tools
-3. Call a tool (default: `anchorage_checkbook__search_by_vendor`)
+3. Call a tool (default: `alaska_checkbook__search_by_vendor`)
 
 **Requirements:**
 - `jq` installed (`brew install jq` on macOS)

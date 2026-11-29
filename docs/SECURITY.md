@@ -1,12 +1,13 @@
-# Security Model — Anchorage Open Checkbook MCP
+# Security Model — Checkbook Alaska MCP
 
 This document describes the threat model and the defenses currently
 enforced for the public deployment at
-`https://checkbook.codeforanchorage.org/mcp`. Future contributors should
-read this before changing anything in `plugins/anchorage_checkbook/`,
+`https://alaska-checkbook.codeforanchorage.org/mcp`. Future contributors should
+read this before changing anything in `plugins/alaska_checkbook/`,
 `server/`, or `terraform/aws/`.
 
-> Provenance: this file began as the Anchorage GIS fork's security model.
+> Provenance: this file began as the Anchorage GIS fork's security model
+> and came here by way of the Anchorage Open Checkbook fork.
 > The network, CORS, logging and configuration sections describe `server/`
 > and `terraform/aws/`, which are shared across the fork family and still
 > apply verbatim. The plugin-specific sections have been rewritten — this
@@ -17,22 +18,28 @@ read this before changing anything in `plugins/anchorage_checkbook/`,
 - **Endpoint:** publicly reachable, unauthenticated, read-only over
   HTTPS. Anyone can issue JSON-RPC calls. Browsers, native MCP clients,
   and arbitrary HTTP clients all reach the same Lambda.
-- **Data:** all of it is already public. The MCP proxies exactly one
-  upstream, the Municipality of Anchorage's `MOA_OpenCheckbook_Hosted`
-  Feature Service on `services2.arcgis.com`, which publishes unaudited
-  municipal expenditure, payroll, procurement and revenue tables. No
-  write paths exist; no secrets are stored.
+- **Data:** all of it is already public. The server answers from a
+  SQLite snapshot packaged with the function, built from the State of
+  Alaska's open "Expense Details Updated" dataset
+  (`stateofalaska.data.socrata.com`, the data behind
+  checkbook.alaska.gov). No write paths exist; no secrets are stored.
 - **Realistic risks:**
-  1. Denial of wallet (Lambda invocations, upstream Esri API spam).
-  2. Query abuse through the `query_checkbook` escape hatch, which is
-     the one tool that accepts a caller-authored WHERE clause.
-  3. **Misinformation.** Unusually for a read-only public-data server,
-     the highest-impact failure here is not disclosure but a confidently
-     wrong number: these are municipal finance figures, and a caller who
-     reports a net total as a gross one, or a duplicate-inflated year as
-     real growth, has been misled by us. The data-quality guardrails are
-     therefore treated as part of the security posture, not as polish.
-     See [METHODOLOGY.md](../METHODOLOGY.md).
+  1. Denial of wallet (Lambda invocations). There is no upstream to
+     spam: tools read a local file, and the one outbound request
+     (`data_status`) is cached for ten minutes per container.
+  2. Query abuse through the `query_checkbook` escape hatch, the one
+     tool that accepts a caller-authored WHERE clause.
+  3. **Misinformation.** The highest-impact failure of a read-only
+     public-data server is a confidently wrong number: a fiscal year
+     that is not held reported as $0, four months of payments presented
+     as a year, pooled confidential payments named as the State's top
+     vendor. The guardrails against these are treated as part of the
+     security posture, not as polish. See [CHECKBOOK.md](CHECKBOOK.md).
+  4. **Exposure of individuals.** The State's data names private
+     persons as payees and publishes a separate vendor dataset with
+     street addresses and phone numbers. Public does not mean worth
+     amplifying: this server loads the payment rows only (see Privacy
+     below).
 
 ## Defenses in place
 
@@ -104,54 +111,62 @@ read this before changing anything in `plugins/anchorage_checkbook/`,
 
 ### Upstream calls
 
-This server's upstream surface is far narrower than the GIS fork's, and
-the SSRF/tenant-scope-creep checks that dominated that document do not
-apply here:
+- **Query time: one fixed request.** `data_status` sends one aggregate
+  query to a URL built from constants in
+  `plugins/alaska_checkbook/snapshot.py`. No caller input reaches the
+  host, the path or the query, so there is no open-proxy surface.
+- **Build time** (`scripts/build_snapshot.py`, run by a maintainer, not
+  by the Lambda): about four sequential requests to the same dataset,
+  identified by User-Agent, backing off on 429 and 5xx.
 
-- **One pinned service.** `service_url` is a single Feature Service
-  root supplied by config and validated as a well-formed http(s) URL
-  (`config_schema.py::validate_service_url`). Tools address tables as
-  `<service_url>/<table_id>` where `table_id` is constrained to the
-  integers 0-5 by the `TABLES` registry. There is no caller-supplied
-  host, item ID, or portal lookup anywhere in this plugin, so there is
-  no open-proxy surface to close.
-- **Table 6 (`OC_Point`) is deliberately unexposed** — an empty
-  geometry placeholder for the public Experience Builder app.
+### Privacy
+
+- **Not requested from upstream, so never stored:** the `alias_dba`
+  column (sometimes an address line) and the whole Vendor Dataset
+  (`46bc-ekd3`: street address, city, ZIP, phone for about 97,000
+  vendors, individuals included). `tests/test_snapshot.py::TestPrivacy`
+  and `tests/test_real_snapshot.py::test_no_private_vendor_fields` pin
+  this. Adding either is a security-review-required change.
+- **Payee names are served**, because they are the data: some are
+  private individuals. The server instructions tell the model to
+  report what a question needs and not to compile profiles.
 
 ### Input validation
 
-- **WHERE clauses** (the `query_checkbook` escape hatch only) go
-  through `plugins/anchorage_checkbook/where_validator.py`. It
-  deliberately does **not** copy the GIS fork's keyword denylist: that
-  validator rejects the bare token `UNION`, which on this dataset
-  breaks real queries — 68 rows across 14+ vendors contain "UNION"
-  (`IBEW Local Union 1547`, `Credit Union 1`, `Plumbers & Steamfitters
-  Union Local 367`). Instead it masks string-literal contents, then
-  scans the remainder for injection **shapes** with word-boundary
-  regexes (`UNION ... SELECT`, `INSERT INTO`, `DROP TABLE`, `EXEC(`,
-  …), plus forbidden substrings (`;`, `--`, `/*`, `@@`, `xp_`, `sp_`)
-  and a 2000-char cap. Parentheses must balance and never close below
-  depth zero: the clause is combined as `(Duplicate='No') AND
-  (<clause>)`, and `1=1) OR (1=1` would otherwise close that wrapper
-  and OR its way past the duplicate filter while the response still
-  reported duplicates as excluded. A quoted data value can therefore never trip
-  the scan, and a bare token that is legal in a vendor name never
-  matches. **A regression here fails closed in the wrong direction:**
-  it would start calling real municipal vendors SQL injection, so
-  `tests/test_caller_error_logging.py` pins that
-  `Vendor_Name = 'Credit Union 1'` stays a legal clause.
-- **Every identifier in a raw WHERE is checked against the table's
-  real schema** before it reaches ArcGIS, with a difflib suggestion on
-  a miss (`validate_against_schema`).
-- **`out_fields` and `order_by`** validated for syntax via
-  `OutFieldsValidator` and `OrderByValidator` (identifier-only, so no
-  denylist problem).
-- **Structured-parameter tools never see caller SQL.** The other seven
+- **WHERE clauses** (the `query_checkbook` escape hatch only) pass
+  three layers.
+  1. `plugins/alaska_checkbook/where_validator.py` masks string-literal
+     contents, then scans the remainder for statement **shapes** with
+     word-boundary regexes (`UNION ... SELECT`, any `SELECT`, `INSERT
+     INTO`, `ATTACH`, `PRAGMA`, …), forbidden sequences (`;`, `--`,
+     `/*`, and SQLite's identifier quoting: double quotes, backticks,
+     brackets) and a 2000-char cap. Parentheses must balance and never
+     close below depth zero, because the clause is wrapped as
+     `(<clause>)`. It deliberately does **not** use a keyword denylist:
+     `UNION` is real vendor data (labor unions, credit unions), so
+     `vendor LIKE '%UNION%'` must stay legal, and a test pins it. A
+     regression here fails in the wrong direction: it would call real
+     vendors SQL injection.
+  2. Every bare word must be a field, a keyword or a listed function
+     (`validate_against_schema`), with a did-you-mean on a miss.
+  3. **The enforcement:** the query runs on a connection opened
+     read-only and immutable, under a SQLite authorizer
+     (`AlaskaCheckbookPlugin._run_guarded`) that allows reading the
+     columns of `payments` and calling the functions in
+     `ALLOWED_FUNCTIONS`, and denies everything else, including other
+     tables, `sqlite_master`, `load_extension` and memory-hungry
+     functions such as `randomblob`. A clause that slipped past layers
+     1 and 2 still could not compile. A SQLite progress handler stops
+     any query that runs past the tool's time budget.
+- **`fields` and `order_by`** must name real fields
+  (`FieldListValidator`, `OrderByValidator`); `group_by` and
+  `list_field_values.field` are checked against fixed lists. No
+  caller text is interpolated as an identifier.
+- **Structured-parameter tools never see caller SQL.** The other six
   tools take typed filters and the server composes the WHERE clause
-  itself with doubled-quote escaping (`_sql_quote`, `_escape_like`).
-  `_escape_like` also escapes `%`, `_` and `\` and adds an `ESCAPE`
-  clause when it had to, so a filter value cannot widen its own match
-  with LIKE wildcards.
+  itself with bound parameters. `_like` escapes `%`, `_` and `\` and
+  the clause carries an `ESCAPE`, so a filter value cannot widen its
+  own match with LIKE wildcards.
 - **`PubDate` filters are rejected** wherever they appear — it is the
   ETL snapshot stamp, identical on every row, so a date filter on it
   matches everything or nothing.
@@ -192,15 +207,16 @@ discussion.
    config validation (`core/validators.py`) and at runtime
    (`PluginManager.load_plugins()`). Multiple enabled plugins is a hard
    error.
-2. **No write paths.** No tool calls `applyEdits`, `/admin/`, or any
-   non-`/query` Feature Service path, and the WHERE validator blocks
-   DML shapes. If a plugin ever needs writes, treat it as a
-   security-review-required change.
-3. **Upstream scope = the one configured Feature Service, tables 0-5.**
-   No caller input selects a host, an org, or an item.
-4. **The data-quality defaults are load-bearing.** `Duplicate='No'` is
-   injected into every query, amounts are reported as net, and the
-   filter state is a required field of every structured response. A
+2. **No write paths.** The snapshot is opened read-only and immutable;
+   the Lambda never builds or modifies it. If a plugin ever needs
+   writes, treat it as a security-review-required change.
+3. **Outbound scope = one fixed query to one dataset.** No caller input
+   selects a host, a dataset or a query.
+4. **No vendor private data.** `alias_dba` and the Vendor Dataset are
+   not loaded.
+5. **The data guardrails are load-bearing.** A fiscal year that is not
+   held answers "not published here", a partial year is labelled,
+   amounts are reported as net, and aggregate vendors are flagged. A
    change that makes any of these silent is a correctness regression
    with the same standing as a security one.
 
@@ -216,13 +232,14 @@ discussion.
 
 ## Verifying a change
 
-Before merging anything that touches `plugins/anchorage_checkbook/`,
+Before merging anything that touches `plugins/alaska_checkbook/`,
 `server/`, `terraform/aws/`, or `core/`:
 
 1. `pytest tests/ -q` — all must pass, including
-   `tests/test_caller_error_logging.py` (the WHERE validator's
-   caller-vs-fault split and the `Credit Union 1` regression),
-   `tests/test_structured_output.py`, and
+   `tests/test_alaska_checkbook_plugin.py::TestRawWhere` (the WHERE
+   validator, the authorizer and the `UNION`-in-a-LIKE regression),
+   `TestEveryResponse` (structured output against the declared
+   schemas), `tests/test_snapshot.py::TestPrivacy`, and
    `tests/test_deployment_config.py` (the timeout ladder).
 2. Smoke-test locally, which now exercises the same
    `UniversalHTTPHandler` production runs:
@@ -234,10 +251,10 @@ Before merging anything that touches `plugins/anchorage_checkbook/`,
    `https://claude.ai` 200, `https://evil.example` **403**,
    `MCP-Protocol-Version: 1999-01-01` **400**, `2025-11-25` 200,
    `GET /mcp` 405. `scripts/smoke_prod.py` checks all of them.
-4. Deploy with `./scripts/deploy.sh --environment <env>`; it plans
+4. Deploy with `bash scripts/deploy.sh --environment <env>`; it plans
    first and requires explicit `yes` before applying. Verify the
-   Terraform workspace — this repo owns `anchorage-checkbook-staging`
-   and `anchorage-checkbook-prod` in a state bucket shared with other
+   Terraform workspace — this repo owns `alaska-checkbook-staging`
+   and `alaska-checkbook-prod` in a state bucket shared with other
    MCPs.
 5. After any apply, re-confirm the WAF is still attached:
    ```bash
@@ -250,4 +267,4 @@ Before merging anything that touches `plugins/anchorage_checkbook/`,
 ## Reporting issues
 
 Email `brendanbabb@gmail.com` for sensitive reports. Public issues can go
-to <https://github.com/codeforanchorage/anchorage-checkbook-mcp/issues>.
+to <https://github.com/codeforanchorage/alaska-checkbook-mcp/issues>.

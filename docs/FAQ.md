@@ -26,11 +26,11 @@ Edit `config.yaml` and set `enabled: true` for ONE plugin:
 
 ```yaml
 plugins:
-  anchorage_checkbook:
+  alaska_checkbook:
     enabled: true # Only ONE plugin should be enabled
 ```
 
-This fork ships its config ready to use: `cp config-anchorage-checkbook.yaml config.yaml`. The two files must stay byte-identical.
+This fork ships its config ready to use: `Copy-Item config-alaska-checkbook.yaml config.yaml`. The two files must stay byte-identical.
 
 ### Can I use environment variables in config.yaml?
 
@@ -38,7 +38,7 @@ No. The config is read with a plain `yaml.safe_load`, so a `${VAR}` reaches the 
 
 ### What if I need to change configuration after deployment?
 
-Edit `config-anchorage-checkbook.yaml`, copy it to `config.yaml`, commit, and run `./scripts/deploy.sh -e <staging|prod>` again. The config ships inside the Lambda package, so a config change is a code deploy.
+Edit `config-alaska-checkbook.yaml`, copy it to `config.yaml`, commit, and run `bash scripts/deploy.sh -e <staging|prod>` again. The config ships inside the Lambda package, so a config change is a code deploy.
 
 ## Plugins
 
@@ -46,7 +46,7 @@ Edit `config-anchorage-checkbook.yaml`, copy it to `config.yaml`, commit, and ru
 
 This fork ships one plugin:
 
-- **anchorage_checkbook** - the Municipality of Anchorage Open Checkbook (see [CHECKBOOK.md](CHECKBOOK.md))
+- **alaska_checkbook** - the State of Alaska payment checkbook (see [CHECKBOOK.md](CHECKBOOK.md))
 
 The generic CKAN, ArcGIS and Socrata plugins of upstream OpenContext are not in this fork; they remain in [CityOfBoston/OpenContext](https://github.com/CityOfBoston/OpenContext).
 
@@ -80,7 +80,7 @@ The current implementation is AWS-specific. Contributions for other providers ar
 
 ### How do I update an existing deployment?
 
-Commit your changes and run `./scripts/deploy.sh -e <staging|prod>` again. The script refuses a working tree with uncommitted changes, so the live code always matches a commit.
+Commit your changes and run `bash scripts/deploy.sh -e <staging|prod>` again. The script refuses a working tree with uncommitted changes, so the live code always matches a commit.
 
 ## Usage
 
@@ -148,7 +148,7 @@ curl -X POST https://your-api-id.execute-api.us-west-2.amazonaws.com/staging/mcp
 pip install -r requirements-dev.txt
 
 # Start local server
-python3 scripts/local_server.py
+python scripts/local_server.py
 
 # In another terminal, test with curl
 curl -X POST http://localhost:8000/mcp \
@@ -162,11 +162,11 @@ Create a test script that imports and initializes your plugin:
 
 ```python
 import asyncio
-from plugins.anchorage_checkbook.plugin import AnchorageCheckbookPlugin
+from plugins.alaska_checkbook.plugin import AlaskaCheckbookPlugin
 
 async def test():
-    # An empty config uses the default service URL.
-    plugin = AnchorageCheckbookPlugin({})
+    # An empty config uses the default snapshot path (data/alaska_checkbook.sqlite).
+    plugin = AlaskaCheckbookPlugin({})
     await plugin.initialize()
     tools = plugin.get_tools()
     print(f"Tools: {[t.name for t in tools]}")
@@ -188,13 +188,13 @@ Yes! Contributions are welcome. Please open an issue or pull request.
 
 ### Where is the code?
 
-[GitHub Repository](https://github.com/codeforanchorage/anchorage-checkbook-mcp). The framework this fork is built on is [OpenContext](https://github.com/thealphacubicle/OpenContext).
+[GitHub Repository](https://github.com/codeforanchorage/alaska-checkbook-mcp). The framework this fork is built on is [OpenContext](https://github.com/thealphacubicle/OpenContext).
 
 ## Support
 
 ### Where can I get help?
 
-- [GitHub Issues](https://github.com/codeforanchorage/anchorage-checkbook-mcp/issues)
+- [GitHub Issues](https://github.com/codeforanchorage/alaska-checkbook-mcp/issues)
 - [Documentation](.)
 - [FAQ](FAQ.md) (this page)
 

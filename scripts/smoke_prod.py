@@ -1,9 +1,9 @@
-"""Smoke test for the Anchorage Open Checkbook MCP server.
+"""Smoke test for the Checkbook Alaska MCP server.
 
 Exercises the JSON-RPC surface, the transport rules, the caller-error codes,
-the structured-output contract and the data-quality guardrails end-to-end
-against a running deployment. Read-only; paces calls to stay under the API
-Gateway rate limit (5 rps) and the WAF per-IP cap (300/5min).
+the structured-output contract and the data guardrails end-to-end against a
+running deployment. Read-only; paces calls to stay under the API Gateway
+rate limit and the WAF per-IP cap.
 
     python scripts/smoke_prod.py                       # prod (custom domain)
     python scripts/smoke_prod.py http://localhost:8000/mcp
@@ -11,21 +11,17 @@ Gateway rate limit (5 rps) and the WAF per-IP cap (300/5min).
 
 WHAT THIS DOES NOT ASSERT, on purpose
 -------------------------------------
-The MOA republishes these tables periodically -- the PubDate snapshot moved
-from 2026-08-02 to 2026-08-24 while this was being written -- so anything
-pinned to a dollar figure or a row count is a test that will one day fail
-for being right. There are no assertions here that spending in a year
-equals N, that a vendor has M spellings, or that a grouping has K buckets.
-A previous smoke test in this family pinned `buckets == 3`, which depended
-on how a filter narrowed the query, and then failed against correct
-behaviour.
+The snapshot is rebuilt monthly and the fiscal year it holds changes every
+July, so nothing here is pinned to a dollar figure, a row count or a year.
+The year held and its totals are read from data_status and the other tools
+are checked against THAT. What is asserted is the capability and the
+invariants that make a number safe to read: departments sum to the year
+total, a year not held answers "not published here" instead of zero, the
+pooled aggregate vendor is flagged, spellings are listed separately, and
+structuredContent conforms to the advertised schema on a hit and on a miss.
 
-What is asserted instead is the CAPABILITY, and the invariants that make a
-number safe to read: that a known vendor returns at least one spelling,
-that a fiscal year returns a numeric net value of EITHER SIGN, that the
-duplicate-filter state is always declared, that structuredContent is
-present on both a hit and a miss, and that a query matching nothing says so
-rather than rendering as $0. Those hold whatever this week's data says.
+A snapshot that is behind the portal is REPORTED by this script, not failed:
+the fix is a rebuild and redeploy, not a code change.
 """
 
 import json
@@ -34,7 +30,7 @@ import time
 import urllib.error
 import urllib.request
 
-DEFAULT_URL = "https://checkbook.codeforanchorage.org/mcp"
+DEFAULT_URL = "https://alaska-checkbook.codeforanchorage.org/mcp"
 URL = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_URL
 
 PASS = "PASS"
@@ -94,7 +90,7 @@ def rpc(method, params=None, headers=None):
 def call_tool(name, args):
     return rpc(
         "tools/call",
-        {"name": f"anchorage_checkbook__{name}", "arguments": args},
+        {"name": f"alaska_checkbook__{name}", "arguments": args},
     )
 
 
@@ -136,7 +132,7 @@ try:
     # The current revision must be echoed back, not negotiated down.
     check(
         "initialize negotiates 2025-11-25",
-        pv == "2025-11-25" and si["name"] == "Anchorage Open Checkbook MCP",
+        pv == "2025-11-25" and si["name"] == "Checkbook Alaska MCP",
         json.dumps({"serverInfo": si, "protocolVersion": pv}),
     )
     # The instructions block is where the dataset's traps reach every
@@ -144,7 +140,7 @@ try:
     instructions = r["result"].get("instructions", "")
     check(
         "initialize carries the data-trap instructions",
-        "Duplicate" in instructions and "NET" in instructions,
+        "NOT PUBLISHED HERE" in instructions and "NET" in instructions,
         f"{len(instructions)} chars",
     )
 except Exception as e:
@@ -214,7 +210,7 @@ except Exception as e:
 try:
     r = rpc(
         "tools/call",
-        {"name": "anchorage_checkbook__no_such_tool", "arguments": {}},
+        {"name": "alaska_checkbook__no_such_tool", "arguments": {}},
     )
     err = r.get("error", {})
     # The available-tool list rides in `data` so a model can self-correct.
@@ -239,7 +235,7 @@ except Exception as e:
 try:
     r = rpc(
         "tools/call",
-        {"name": "anchorage_checkbook__spending_stats", "arguments": "table=0"},
+        {"name": "alaska_checkbook__spending_stats", "arguments": "fiscal_year=2027"},
     )
     err = r.get("error", {})
     # Before the fix this reached the plugin and came back as a tool RESULT
@@ -253,51 +249,47 @@ except Exception as e:
     check("non-object arguments -> -32602, not a tool result", False, repr(e))
 
 try:
-    # 'FY25' is exactly what a model sends for a fiscal year.
-    r = call_tool("spending_stats", {"table": 0, "fiscal_year": "FY25"})
+    # 'last year' is what a model sends when it has not looked up the year.
+    r = call_tool("spending_stats", {"fiscal_year": "last year"})
     msg = text_of(r)
     check(
         "a bad fiscal_year names the argument, not Python internals",
-        "fiscal_year" in msg and "FY25" in msg and "invalid literal" not in msg,
+        r["result"].get("isError") is True
+        and "fiscal_year" in msg
+        and "invalid literal" not in msg,
         msg[:90],
     )
 except Exception as e:
     check("a bad fiscal_year names the argument", False, repr(e))
 
 try:
-    # PubDate is the ETL snapshot stamp; filtering on it is a caller error,
-    # not a fault, and the message must redirect to the real time axis.
-    r = call_tool(
-        "query_checkbook", {"table": 0, "where": "PubDate > DATE '2026-01-01'"}
-    )
-    msg = text_of(r)
+    # 'UNION' is real vendor data (labor unions, credit unions); a LIKE
+    # pattern containing it must not be mistaken for an injection.
+    r = call_tool("query_checkbook", {"where": "vendor LIKE '%UNION%'", "limit": 3})
     check(
-        "a PubDate filter is refused with a redirect",
-        r["result"].get("isError") is True and "Fiscal_Year" in msg,
-        msg[:90],
-    )
-except Exception as e:
-    check("a PubDate filter is refused with a redirect", False, repr(e))
-
-try:
-    # The reason this fork does not use the arcgis WHERE blocklist: 'UNION'
-    # is real vendor data here, and rejecting it would be a false positive.
-    r = call_tool(
-        "query_checkbook",
-        {"table": 0, "where": "Vendor_Name LIKE '%Union%'", "limit": 3},
-    )
-    check(
-        "a vendor named 'Union' is queryable, not an injection",
+        "a LIKE pattern containing UNION is queryable, not an injection",
         r["result"].get("isError") is not True,
         text_of(r)[:80],
     )
 except Exception as e:
-    check("a vendor named 'Union' is queryable", False, repr(e))
+    check("a LIKE pattern containing UNION is queryable", False, repr(e))
+
+for label, where in [
+    ("a stacked statement is refused", "1=1; DROP TABLE payments"),
+    ("a subquery is refused", "amount > (SELECT 1)"),
+    ("UNION SELECT is refused", "vendor = 'x' UNION SELECT 1 FROM sqlite_master"),
+]:
+    try:
+        r = call_tool("query_checkbook", {"where": where})
+        check(label, r["result"].get("isError") is True, text_of(r)[:80])
+    except Exception as e:
+        check(label, False, repr(e))
 
 
 # ── 3. tool metadata ───────────────────────────────────────────────────────
 
-SCHEMA_TOOLS = {
+TOOLS = {
+    "data_status",
     "spending_stats",
     "search_by_vendor",
     "top_vendors",
@@ -310,34 +302,25 @@ schemas = {}
 try:
     tools = rpc("tools/list")["result"]["tools"]
     names = {t["name"] for t in tools}
-    # Assert the CAPABILITY -- every tool is titled and prefixed -- not a
-    # tool count, which changes whenever a tool is added.
     check(
         "every tool is prefixed and titled",
         names
-        and all(t["name"].startswith("anchorage_checkbook__") for t in tools)
+        and all(t["name"].startswith("alaska_checkbook__") for t in tools)
         and all(t.get("title") for t in tools),
         f"{len(tools)} tools",
     )
     check(
-        "no tool advertises idempotentHint",
-        all("idempotentHint" not in (t.get("annotations") or {}) for t in tools),
-        "meaningful only when readOnlyHint is false",
-    )
-    declared = {t["name"].split("__", 1)[1] for t in tools if "outputSchema" in t}
-    check(
-        "the six data tools declare an outputSchema",
-        declared == SCHEMA_TOOLS,
-        f"declared: {sorted(declared)}",
+        "the seven tools are served",
+        {n.split("__", 1)[1] for n in names} == TOOLS,
+        str(sorted(names)),
     )
     check(
-        "the two discovery tools declare none",
-        not declared & {"list_tables", "get_table_schema"},
-        "their value is the prose guidance",
+        "every tool is read-only and declares an outputSchema",
+        all((t.get("annotations") or {}).get("readOnlyHint") is True for t in tools)
+        and all("outputSchema" in t for t in tools),
     )
     for t in tools:
-        if "outputSchema" in t:
-            schemas[t["name"].split("__", 1)[1]] = t["outputSchema"]
+        schemas[t["name"].split("__", 1)[1]] = t["outputSchema"]
 except Exception as e:
     check("tools/list", False, repr(e))
 
@@ -348,210 +331,184 @@ def validate_structured(label, tool, structured):
     if not HAVE_JSONSCHEMA:
         check(f"{label}: schema validation", False, "jsonschema not installed")
         return
-    if tool not in schemas:
-        check(f"{label}: schema validation", False, "no advertised schema")
-        return
     try:
         validate(instance=structured, schema=schemas[tool])
         check(f"{label}: conforms to the advertised outputSchema", True)
-    except ValidationError as e:
-        path = "/".join(str(x) for x in e.absolute_path)
-        check(
-            f"{label}: conforms to the advertised outputSchema",
-            False,
-            f"at {path}: {e.message[:90]}",
-        )
+    except (KeyError, ValidationError) as e:
+        check(f"{label}: conforms to the advertised outputSchema", False, str(e)[:90])
+
+
+def codes_of(structured):
+    return [c["code"] for c in (structured or {}).get("caveats", [])]
 
 
 # ── 4. the tools, and the invariants that make a number safe to read ───────
+# The year held and its totals come from data_status, never from a constant.
+
+held_year = None
+year_rows = None
+year_net = None
+unheld_year = 2019
 
 try:
-    r = call_tool("list_tables", {})
-    text = text_of(r)
-    check(
-        "list_tables describes the tables and the duplicate default",
-        "OC_UnauditedExpenditure_NonPayroll" in text and "Duplicate" in text,
-        f"{len(text)} chars",
-    )
-    # A discovery tool must NOT emit structuredContent -- it declares no
-    # schema, and emitting one anyway would be the inverse conformance bug.
-    check(
-        "list_tables emits no structuredContent",
-        structured_of(r) is None,
-        "declares no outputSchema",
-    )
-except Exception as e:
-    check("list_tables", False, repr(e))
-
-try:
-    r = call_tool("get_table_schema", {"table": 0})
-    text = text_of(r)
-    check(
-        "get_table_schema names fields and their traps",
-        "Vendor_Name" in text and "PubDate" in text,
-        f"{len(text)} chars",
-    )
-except Exception as e:
-    check("get_table_schema", False, repr(e))
-
-try:
-    # A net value of EITHER SIGN is correct; the figure itself is not pinned.
-    r = call_tool("spending_stats", {"table": 0, "fiscal_year": 2025})
+    r = call_tool("data_status", {})
     sc = structured_of(r)
-    value = sc["rows"][0]["value"]
+    text = text_of(r)
+    years = sc["snapshot"]["fiscal_years"]
+    held_year = years[-1]["fiscal_year"]
+    year_rows, year_net = years[-1]["rows"], years[-1]["net_total"]
     check(
-        "spending_stats returns a numeric net value of either sign",
-        isinstance(value, (int, float)),
-        f"{value!r} ({sc['summary']['stat_type']} of {sc['summary']['measure']})",
+        "data_status lists at least one fiscal year with rows",
+        bool(years) and year_rows > 0,
+        f"FY{held_year}: {year_rows:,} rows",
     )
     check(
-        "the stat type travels with the number",
-        sc["summary"]["stat_type"] == "sum",
-        "so a percentile can never be read as a sum",
+        "data_status says what the data leaves out",
+        "NOT_TOTAL_STATE_SPENDING" in codes_of(sc) and "NOT PUBLISHED HERE" in text,
+    )
+    live = sc["live"]
+    check(
+        "data_status made its live comparison with the portal",
+        live.get("checked") is True and isinstance(live.get("snapshot_is_stale"), bool),
+        f"stale={live.get('snapshot_is_stale')} (a stale snapshot is reported, "
+        "not a failure: rebuild and redeploy)",
+    )
+    validate_structured("data_status", "data_status", sc)
+except Exception as e:
+    check("data_status", False, repr(e))
+
+try:
+    r = call_tool(
+        "spending_stats", {"group_by": ["department"], "fiscal_year": held_year}
+    )
+    sc = structured_of(r)
+    text = text_of(r)
+    check(
+        "spending_stats leads with TOTAL MATCHING",
+        text.startswith("TOTAL MATCHING:"),
+        text.splitlines()[0][:80],
+    )
+    check(
+        "the year total equals the snapshot's own figure for that year",
+        sc["total_matching"]["rows"] == year_rows
+        and abs(sc["total_matching"]["net_total"] - year_net) < 0.01,
+    )
+    check(
+        "departments sum to the year total",
+        abs(sum(g["net_total"] for g in sc["groups"]) - year_net) < 0.01
+        and sum(g["rows"] for g in sc["groups"]) == year_rows,
+        f"{len(sc['groups'])} departments",
+    )
+    check("totals are declared net", "NET_OF_REFUNDS" in codes_of(sc))
+    check(
+        "every response ends with provenance",
+        "Source: Checkbook Alaska" in text and "Snapshot: pulled" in text,
     )
     validate_structured("spending_stats", "spending_stats", sc)
 except Exception as e:
-    check("spending_stats returns a numeric net value", False, repr(e))
+    check("spending_stats by department", False, repr(e))
 
 try:
     r = call_tool(
-        "spending_stats",
-        {"table": 0, "group_by": ["Business_Area"], "fiscal_year": 2025},
+        "spending_stats", {"group_by": ["vendor"], "stat_type": "median", "limit": 5}
     )
     sc = structured_of(r)
-    rows = sc["rows"]
-    # Every row accounted for: a group key and a row_count on each.
     check(
-        "every grouped row carries its key and its line-item count",
-        bool(rows)
-        and all("Business_Area" in row["group"] for row in rows)
-        and all(row["row_count"] is not None for row in rows),
-        f"{len(rows)} groups",
+        "a truncated grouping says so",
+        "TRUNCATED" in codes_of(sc) and sc["total_groups"] > len(sc["groups"]),
+        f"{len(sc['groups'])} of {sc['total_groups']:,} groups",
     )
-    validate_structured("spending_stats grouped", "spending_stats", sc)
 except Exception as e:
-    check("spending_stats grouped", False, repr(e))
+    check("spending_stats truncated grouping", False, repr(e))
 
 try:
-    # Fund x G_L_Account is ~6,400 raw groups, more than one 2,000-group
-    # server page. Until the grouping was paged, the merge of the FY2026
-    # bare codes with earlier years' 'code : label' was skipped here and
-    # the same fund/account came back as two rows.
-    r = call_tool(
-        "spending_stats",
-        {"table": 0, "group_by": ["Fund", "G_L_Account"], "limit": 200},
-    )
+    r = call_tool("search_by_vendor", {"name": "anchorage"})
     sc = structured_of(r)
-    keys = [(row["group"]["Fund"], row["group"]["G_L_Account"]) for row in sc["rows"]]
-    gap_codes = [c.get("gap") for c in sc["caveats"]]
+    names = [v["vendor"] for v in sc["vendors"]]
     check(
-        "a grouping over one server page has each group once",
-        len(keys) == 200
-        and len(set(keys)) == len(keys)
-        and "fy2026_bare_codes_unmerged" not in gap_codes,
-        f"{len(keys)} rows, {len(set(keys))} distinct",
-    )
-    validate_structured("spending_stats paged grouping", "spending_stats", sc)
-except Exception as e:
-    check("spending_stats paged grouping", False, repr(e))
-
-try:
-    # A known vendor returns >= 1 spelling. Which spellings, and how much
-    # each received, is data that moves.
-    r = call_tool("search_by_vendor", {"name_contains": "chugach"})
-    sc = structured_of(r)
-    rows = sc["rows"]
-    check(
-        "a known vendor returns at least one spelling",
-        len(rows) >= 1,
-        f"{len(rows)} spelling(s)",
+        "search_by_vendor lists spellings separately",
+        len(names) > 1 and len(set(names)) == len(names),
+        f"{sc['total_matching']['vendors']} names contain 'anchorage'",
     )
     check(
-        "every spelling row carries a raw name and a net sum",
-        all("name" in row and "net_sum" in row for row in rows),
-        "raw stored spellings, never merged",
+        "the Municipality of Anchorage is among them",
+        any("municipality of anchorage" in n.lower() for n in names),
     )
-    check(
-        "no row is labelled with a bare 'total'",
-        all("total" not in row for row in rows),
-        "every figure here is NET",
-    )
+    check("spelling variants are flagged", "VENDOR_SPELLING_VARIANTS" in codes_of(sc))
     validate_structured("search_by_vendor", "search_by_vendor", sc)
 except Exception as e:
-    check("search_by_vendor on a known vendor", False, repr(e))
+    check("search_by_vendor", False, repr(e))
 
 try:
-    r = call_tool("top_vendors", {"table": 0, "n": 5})
+    r = call_tool("top_vendors", {"limit": 10})
     sc = structured_of(r)
-    rows = sc["rows"]
+    flagged = [v["vendor"] for v in sc["vendors"] if v["is_aggregate"]]
     check(
-        "top_vendors ranks and excludes the NULL-payee bucket",
-        bool(rows)
-        and [row["rank"] for row in rows] == list(range(1, len(rows) + 1))
-        and all(row["name"] for row in rows),
-        f"{len(rows)} payees",
+        "top_vendors flags the pooled aggregate, in data and in text",
+        bool(flagged)
+        and "AGGREGATE_VENDOR" in codes_of(sc)
+        and "[AGGREGATE, not a payee]" in text_of(r),
+        str(flagged),
     )
     validate_structured("top_vendors", "top_vendors", sc)
+    r = call_tool("top_vendors", {"limit": 10, "exclude_aggregates": True})
+    sc2 = structured_of(r)
+    check(
+        "exclude_aggregates ranks real payees against the same total",
+        not [v for v in sc2["vendors"] if v["is_aggregate"]]
+        and sc2["total_matching"]["net_total"] == sc["total_matching"]["net_total"],
+    )
 except Exception as e:
     check("top_vendors", False, repr(e))
 
 try:
-    r = call_tool("get_line_items", {"table": 0, "fiscal_year": 2025, "limit": 5})
+    r = call_tool("get_line_items", {"limit": 5000})
     sc = structured_of(r)
-    summary = sc["summary"]
+    text = text_of(r)
     check(
-        "get_line_items reports the true match count, not the page size",
-        summary["total_count"] is not None
-        and summary["total_count"] >= summary["returned"],
-        f"returned {summary['returned']} of {summary['total_count']}",
+        "a clamped limit is announced",
+        "LIMIT CLAMPED" in text and "LIMIT_CLAMPED" in codes_of(sc),
     )
     check(
-        "a truncated page says so",
-        summary["truncated"] == (summary["total_count"] > summary["returned"]),
-        f"truncated={summary['truncated']}",
+        "rows are declared a sample of TOTAL MATCHING",
+        "TRUNCATED" in codes_of(sc)
+        and sc["total_matching"]["rows"] > len(sc["rows"]) > 0,
+        f"{len(sc['rows'])} of {sc['total_matching']['rows']:,}",
     )
-    # Location is the vendor's billing address, named so nobody maps it.
     check(
-        "Location is exposed as billing_city/billing_state",
-        all("Location" not in row for row in sc["rows"])
-        and any("billing_city" in row for row in sc["rows"]),
-        "not Anchorage geography",
+        "no vendor address or alias field is served",
+        not [f for f in sc["fields"] if "alias" in f or "address" in f],
     )
     validate_structured("get_line_items", "get_line_items", sc)
+    r = call_tool("get_line_items", {"fields": "*", "limit": 200})
+    size = len(json.dumps(r))
+    check(
+        "the largest response stays under the payload cap",
+        size < 400_000,
+        f"{size:,} bytes for 200 rows of every field",
+    )
 except Exception as e:
     check("get_line_items", False, repr(e))
 
 try:
-    r = call_tool("list_field_values", {"table": 0, "field": "Month_Fiscal_Period"})
+    r = call_tool("list_field_values", {"field": "expense_category"})
     sc = structured_of(r)
-    values = sc["values"]
-    adjustment = [v for v in values if v.get("is_adjustment_period")]
     check(
-        "fiscal periods are numbers with an adjustment-period flag",
-        bool(values) and all("value" in v for v in values),
-        f"{len(values)} periods, {len(adjustment)} flagged as adjustment",
-    )
-    # Never a month name: a consumer handed one WILL map period 14 to it.
-    blob = json.dumps(sc).lower()
-    check(
-        "no month name appears in the structured half",
-        not any(m in blob for m in ("january", "february", "march", "april")),
-        "periods 13-16 are year-end adjustments, not months",
+        "list_field_values returns the exact category names",
+        sc["total_values"] > 5 and all(v["rows"] > 0 for v in sc["values"]),
+        f"{sc['total_values']} categories",
     )
     validate_structured("list_field_values", "list_field_values", sc)
 except Exception as e:
     check("list_field_values", False, repr(e))
 
 try:
-    r = call_tool(
-        "query_checkbook",
-        {"table": 0, "where": "Amount > 1000000", "limit": 3},
-    )
+    r = call_tool("query_checkbook", {"where": "amount < 0", "limit": 3})
     sc = structured_of(r)
     check(
-        "query_checkbook returns rows for a raw WHERE",
-        bool(sc["rows"]),
-        f"{len(sc['rows'])} rows",
+        "query_checkbook finds refunds (negative rows exist)",
+        sc["total_matching"]["rows"] > 0 and sc["total_matching"]["net_total"] < 0,
+        f"{sc['total_matching']['rows']:,} negative rows",
     )
     validate_structured("query_checkbook", "query_checkbook", sc)
 except Exception as e:
@@ -561,199 +518,70 @@ except Exception as e:
 # ── 5. the guardrails that stop a confidently wrong figure ─────────────────
 
 try:
-    # The single difference between this server's numbers and the published
-    # dashboard's. It must be declared on EVERY response, either way.
-    filtered = structured_of(call_tool("get_line_items", {"table": 0, "limit": 1}))
-    included = structured_of(
-        call_tool(
-            "get_line_items",
-            {"table": 0, "limit": 1, "include_duplicates": True},
-        )
-    )
-    check(
-        "the duplicate-filter state is declared on every response",
-        filtered["query"]["duplicate_filter"] == "excluded"
-        and included["query"]["duplicate_filter"] == "included",
-        "required field of the query block",
-    )
-    check(
-        "including duplicates carries a warning caveat",
-        any(c["code"] == "DUPLICATES_INCLUDED" for c in included["caveats"]),
-        "sums over that response double-count",
-    )
-except Exception as e:
-    check("the duplicate-filter state is declared", False, repr(e))
-
-try:
-    # structuredContent must be present on a MISS as well as a hit --
-    # a declared outputSchema is binding on every branch.
-    r = call_tool("search_by_vendor", {"name_contains": "zzzznotavendorzzzz"})
+    r = call_tool("spending_stats", {"fiscal_year": unheld_year})
     sc = structured_of(r)
     text = text_of(r)
     check(
-        "a vendor miss still returns structuredContent",
-        sc is not None and sc["rows"] == [],
-        "the zero-result branch conforms too",
+        "a year not held says NOT PUBLISHED HERE, never a zero",
+        text.startswith(f"FY{unheld_year} IS NOT PUBLISHED HERE")
+        and sc["status"] == "year_not_published"
+        and "total_matching" not in sc
+        and "TOTAL MATCHING" not in text,
+        text[:70],
     )
-    # And a miss is ABSENT DATA, not a finding of zero.
-    # The useful advice inside search_by_vendor's OWN output is to widen
-    # the fragment -- pointing at itself would be no help.
-    check(
-        "a vendor miss is reported as absent, not as $0",
-        "ABSENT DATA" in text and "SHORTER" in text,
-        "spellings are unnormalized; a miss may mean a different spelling",
-    )
-    validate_structured("vendor miss", "search_by_vendor", sc)
+    validate_structured("year not held", "spending_stats", sc)
 except Exception as e:
-    check("a vendor miss still returns structuredContent", False, repr(e))
+    check("a year not held", False, repr(e))
 
 try:
-    r = call_tool("get_line_items", {"table": 0, "fiscal_year": 2011, "limit": 5})
+    r = call_tool("spending_stats", {"vendor_contains": "zzzzqqqq"})
     sc = structured_of(r)
     check(
-        "a year with no rows reports a complete count of 0, not null",
-        sc is not None and sc["summary"]["total_count"] == 0,
-        "0 means a known zero; null would mean unmeasured",
+        "a filter matching nothing says so, as a different finding",
+        sc["status"] == "ok" and "NO_ROWS_MATCHED" in codes_of(sc),
     )
-    check(
-        "a year with no rows says ABSENT DATA, not $0",
-        "ABSENT DATA" in text_of(r),
-        "a false zero is this server's worst failure mode",
-    )
-    validate_structured("year miss", "get_line_items", sc)
+    validate_structured("no rows matched", "spending_stats", sc)
 except Exception as e:
-    check("a year with no rows", False, repr(e))
+    check("a filter matching nothing", False, repr(e))
 
 try:
-    # The NULL-payee bucket outweighs every real vendor on table 0; grouped
-    # and unlabelled it reads as the largest vendor in Anchorage.
-    r = call_tool(
-        "spending_stats",
-        {"table": 0, "group_by": ["Vendor_Name"], "fiscal_year": 2025, "limit": 5},
-    )
-    sc = structured_of(r)
-    text = text_of(r)
-    has_null_group = any(row["group"].get("Vendor_Name") is None for row in sc["rows"])
-    check(
-        "a NULL payee group is labelled, never left blank",
-        (not has_null_group)
-        or ("no payee" in text and "must never be reported as a vendor" in text),
-        f"null group present: {has_null_group}",
-    )
-    check(
-        "the count column names its grain",
-        "line_items" in text,
-        "line items, not distinct vendors",
-    )
-except Exception as e:
-    check("a NULL payee group is labelled", False, repr(e))
-
-try:
-    # Revenue has no FY2024 at all. A missing year must not read as zero.
-    r = call_tool("spending_stats", {"table": 4, "fiscal_year": 2024})
-    sc = structured_of(r)
-    check(
-        "the Revenue FY2024 gap is reported as a gap",
-        any(c["code"] == "KNOWN_GAP" for c in sc["caveats"]),
-        "a DATA GAP, not zero revenue",
-    )
-except Exception as e:
-    check("the Revenue FY2024 gap", False, repr(e))
-
-try:
-    # Every response's figures are net; the caveat must always say so.
-    sc = structured_of(call_tool("spending_stats", {"table": 0, "fiscal_year": 2025}))
-    check(
-        "every figure is declared NET of offsetting entries",
-        any(c["code"] == "NET_OF_OFFSETS" for c in sc["caveats"]),
-        "gross totals are meaningless here",
-    )
-except Exception as e:
-    check("every figure is declared NET", False, repr(e))
-
-try:
-    # FY2026 stores Fund as the bare code. A canonical 'code : label' value
-    # copied back out of a result must still reach those rows.
-    r = call_tool(
-        "spending_stats",
-        {"table": 0, "fiscal_year": 2026, "fund": "101000 : Areawide General"},
-    )
-    sc = structured_of(r)
-    check(
-        "a canonical 'code : label' fund value reaches FY2026 rows",
-        (sc["rows"][0].get("row_count") or 0) > 0,
-        f"{sc['rows'][0].get('row_count')} rows",
-    )
-except Exception as e:
-    check("a canonical fund value reaches FY2026 rows", False, repr(e))
-
-try:
-    # A raw WHERE is not rewritten for bare codes, so FY2026 rows drop out
-    # of a label match and no bare code comes back to say so. The caveat is
-    # keyed on the WHERE naming a coded field instead.
-    r = call_tool(
-        "query_checkbook",
-        {"table": 0, "where": "Fund LIKE '%Areawide General%'", "limit": 1},
-    )
-    sc = structured_of(r)
-    check(
-        "a raw WHERE on a coded field carries the bare-code caveat",
-        any(c.get("gap") == "fy2026_bare_codes_raw_where" for c in sc["caveats"]),
-        "FY2026 rows are missing from a label match",
-    )
-    validate_structured("query_checkbook coded WHERE", "query_checkbook", sc)
-except Exception as e:
-    check("a raw WHERE on a coded field carries the caveat", False, repr(e))
-
-try:
-    # `1=1) OR (1=1` would close the wrapper around the caller's clause
-    # and OR its way past the injected Duplicate='No' filter.
-    r = call_tool("query_checkbook", {"table": 0, "where": "1=1) OR (1=1"})
+    r = call_tool("spending_stats", {"department": "Departmnt of Helth"})
     msg = text_of(r)
     check(
-        "unbalanced parentheses cannot escape the duplicate filter",
-        r["result"].get("isError") is True and "parentheses" in msg,
+        "a misspelled department is refused with the closest real name",
+        r["result"].get("isError") is True and "Did you mean" in msg,
         msg[:90],
     )
 except Exception as e:
-    check("unbalanced parentheses are refused", False, repr(e))
+    check("a misspelled department", False, repr(e))
 
 try:
-    # '%' in a filter value is data, not a wildcard: no vendor is named
-    # with one, so this must match nothing rather than everything.
-    r = call_tool("search_by_vendor", {"name_contains": "%%%", "table": 0})
+    r = call_tool("search_by_vendor", {"name": "%%%"})
     sc = structured_of(r)
     check(
-        "a LIKE wildcard in a filter value is literal",
-        any(c["code"] == "NO_ROWS_MATCHED" for c in sc["caveats"]),
-        "'%%%' matched no vendor",
+        "a LIKE wildcard in a search value is literal",
+        sc["total_matching"]["vendors"] == 0,
     )
 except Exception as e:
-    check("a LIKE wildcard in a filter value is literal", False, repr(e))
+    check("a LIKE wildcard in a search value is literal", False, repr(e))
 
 try:
-    # A page past the end is not the same finding as "nothing matched".
-    r = call_tool(
-        "get_line_items",
-        {"table": 0, "fiscal_year": 2025, "limit": 1, "offset": 100000000},
-    )
-    msg = text_of(r)
+    r = call_tool("get_line_items", {"limit": 1, "offset": 100000000})
+    sc = structured_of(r)
     check(
         "an offset past the end says so, not 'no rows matched'",
-        "past the end" in msg and "NO ROWS MATCHED" not in msg,
-        msg[:90].replace("\n", " "),
+        "OFFSET_PAST_END" in codes_of(sc) and "NO_ROWS_MATCHED" not in codes_of(sc),
     )
 except Exception as e:
     check("an offset past the end says so", False, repr(e))
-
 
 # ── 7. modern era (MCP 2026-07-28: stateless, per-request _meta) ──────────
 # Everything above rides the legacy initialize handshake. claude.ai and
 # Claude Code open with THIS era instead, so a regression here is invisible
 # to the legacy checks yet breaks every real session.
 
-SERVER_NAME = "Anchorage Open Checkbook MCP"
-N_TOOLS = 8
+SERVER_NAME = "Checkbook Alaska MCP"
+N_TOOLS = 7
 MODERN = "2026-07-28"
 MODERN_META = {
     "io.modelcontextprotocol/protocolVersion": MODERN,
@@ -834,20 +662,24 @@ except Exception as e:
 
 # 22. tools/call with the mirrored Mcp-Name header; result stamped resultType
 try:
-    tool = "anchorage_checkbook__list_tables"
-    status, r = modern("tools/call", {"name": tool, "arguments": {}}, name=tool)
+    tool = "alaska_checkbook__list_field_values"
+    status, r = modern(
+        "tools/call",
+        {"name": tool, "arguments": {"field": "department"}},
+        name=tool,
+    )
     res = r.get("result", {})
     check(
-        "modern: tools/call list_tables",
+        "modern: tools/call list_field_values",
         status == 200
         and res.get("resultType") == "complete"
         and not res.get("isError")
-        and "OC_UnauditedExpenditure_NonPayroll" in res["content"][0]["text"]
+        and "TOTAL MATCHING" in res["content"][0]["text"]
         and "io.modelcontextprotocol/serverInfo" in res.get("_meta", {}),
         f"status={status}",
     )
 except Exception as e:
-    check("modern: tools/call list_tables", False, repr(e))
+    check("modern: tools/call list_field_values", False, repr(e))
 
 # 23. ping is gone in this era: 404 + -32601, not a silent {}
 try:

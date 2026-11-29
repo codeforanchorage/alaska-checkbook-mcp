@@ -1,5 +1,5 @@
 ---
-# CI for the Anchorage Open Checkbook MCP server.
+# CI for the Checkbook Alaska MCP server.
 #
 # Nothing validated this repo before: CLAUDE.md described a workflow at this
 # path that had never existed in this fork (the paragraph came along from
@@ -96,9 +96,9 @@ jobs:
       # against is local, between the tracked config and the untracked copy
       # deploy.sh actually ships, which CI cannot observe.
       #
-      # The live acceptance tests skip unless CHECKBOOK_LIVE_TESTS=1; CI
-      # never calls the MOA service, so a run is not gated on a third party
-      # being up.
+      # The tests that read the real snapshot skip here (data/ is gitignored);
+      # the rest build a synthetic one. Nothing calls the State's portal, so a
+      # run is not gated on a third party being up.
       - name: pytest with coverage
         run: |
           pytest tests/ -n auto \

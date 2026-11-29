@@ -3,7 +3,7 @@
 ## Overview
 
 This repository is a fork of OpenContext that deploys one MCP server with one
-plugin: `anchorage_checkbook`, the Municipality of Anchorage Open Checkbook.
+plugin: `alaska_checkbook`, the State of Alaska payment checkbook (Checkbook Alaska).
 OpenContext is a plugin-based framework in which each deployment runs **one**
 server with **one** plugin, which keeps deployments simple, independently
 scalable, and easy to maintain.
@@ -37,7 +37,7 @@ opencontext-core (installed package)
     └── http_handler.py          # Cloud-agnostic HTTP handling
 
 this repository
-├── plugins/anchorage_checkbook/
+├── plugins/alaska_checkbook/
 │   ├── plugin.py            # The eight tools
 │   ├── where_validator.py   # Validation for the raw-WHERE escape hatch
 │   ├── config_schema.py
@@ -57,8 +57,8 @@ Claude (stdio) → Go client (client/) or stdio_bridge.py → HTTP POST /mcp
   → API Gateway → Lambda (server/adapters/aws_lambda.py)
     or scripts/local_server.py
   → server/http_handler.py → core/mcp_server.py (JSON-RPC 2.0)
-  → core/plugin_manager.py → anchorage_checkbook plugin
-  → MOA Open Checkbook ArcGIS Feature Service
+  → core/plugin_manager.py → alaska_checkbook plugin
+  → SQLite snapshot packaged with the function (data/alaska_checkbook.sqlite)
 ```
 
 Claude.ai and Claude Desktop connectors skip the stdio step and POST to `/mcp`
@@ -66,8 +66,12 @@ directly.
 
 ## The plugin
 
-`anchorage_checkbook` is the only plugin in this fork. Its tools, the dataset's
-traps and how the tools handle them are documented in
+`alaska_checkbook` is the only plugin in this fork. It answers from a snapshot
+built by `scripts/build_snapshot.py`, not from the portal: the portal publishes
+only the current fiscal year, so the snapshot is also the archive. The only
+outbound request the server makes is `data_status`'s comparison with the
+portal. Its tools, the dataset's traps and how the tools handle them are
+documented in
 [CHECKBOOK.md](CHECKBOOK.md); the security model is in
 [SECURITY.md](SECURITY.md).
 
@@ -115,7 +119,7 @@ There is no Lambda Function URL; API Gateway is the only public entry point.
 
 ## Configuration
 
-`config-anchorage-checkbook.yaml` is the tracked source of truth. `config.yaml`
+`config-alaska-checkbook.yaml` is the tracked source of truth. `config.yaml`
 is a gitignored, byte-identical copy that `scripts/deploy.sh` ships **inside**
 the Lambda package, where `server/http_handler.py` reads it at runtime. It is
 not passed through the `OPENCONTEXT_CONFIG` environment variable, which AWS

@@ -6,9 +6,9 @@ This guide covers three ways to test your OpenContext server locally.
 
 Before testing:
 
-1. Create `config.yaml`: `cp config-anchorage-checkbook.yaml config.yaml`
+1. Create `config.yaml`: `Copy-Item config-alaska-checkbook.yaml config.yaml`
 2. Install dependencies: `pip install -r requirements-dev.txt`
-3. Start the server: `python3 scripts/local_server.py`
+3. Start the server: `python scripts/local_server.py`
 
 The server runs at `http://localhost:8000/mcp`. Keep it running while you test.
 
@@ -39,7 +39,7 @@ curl -X POST http://localhost:8000/mcp \
 ```bash
 curl -X POST http://localhost:8000/mcp \
   -H "Content-Type: application/json" \
-  -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"anchorage_checkbook__search_by_vendor","arguments":{"name_contains":"chugach","limit":3}}}'
+  -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"alaska_checkbook__search_by_vendor","arguments":{"name_contains":"chugach","limit":3}}}'
 ```
 
 For a full test (initialize, list tools, call tool), run:
@@ -127,15 +127,15 @@ asyncio.run(t())
 ```bash
 pip install -r requirements-dev.txt
 pytest tests/ -n auto
-pytest tests/test_anchorage_checkbook_plugin.py -v
+pytest tests/test_alaska_checkbook_plugin.py -v
 pytest tests/ --cov=plugins --cov-report=term-missing
 ```
 
-The live acceptance tests call the MOA service and are skipped unless `CHECKBOOK_LIVE_TESTS=1`:
-
-```bash
-CHECKBOOK_LIVE_TESTS=1 pytest tests/test_anchorage_checkbook_acceptance.py
-```
+No test calls the portal. The suite runs against a small synthetic snapshot
+built in `tests/conftest.py`. Once the real snapshot exists
+(`python scripts/build_snapshot.py`), `tests/test_real_snapshot.py` and the
+instruction checks in `tests/test_instructions.py` run against it as well;
+without it they skip.
 
 ---
 

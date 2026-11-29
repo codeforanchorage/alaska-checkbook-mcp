@@ -1,10 +1,10 @@
-lambda_name = "anchorage-checkbook-mcp-prod"
+lambda_name = "alaska-checkbook-mcp-prod"
 stage_name  = "prod"
 aws_region  = "us-west-2"
 config_file = "config.yaml"
-# 512 MB / 28 s: every checkbook tool is a single attribute query or
-# server-side statistics call against one Feature Service table -- no
-# geometry, no polygon caches, no batch workloads.
+# 512 MB / 28 s: every tool is a few SQLite queries against the snapshot
+# file packaged with the function. SQLite reads it a page at a time, so the
+# file size (about 40 MB per four months of data) does not set the memory.
 lambda_memory = 512
 # Kept in sync with config.yaml, which WINS for this variable and for
 # lambda_memory (main.tf reads `local.config.aws.*` first and only falls back
@@ -16,7 +16,9 @@ lambda_timeout = 28
 
 # The alarms in cloudwatch_alarms.tf exist only when a topic is named. The
 # name is resolved against the deploying account and region. Staging sets
-# none and so has no alarms.
+# none and so has no alarms. This is the topic the Anchorage checkbook server
+# already publishes to (it exists in the account); name a different one here
+# if this server should alert somewhere else.
 alarm_sns_topic_name = "anchorage-gis-mcp-prod-alarms"
 
 api_quota_limit = 3000
@@ -30,7 +32,7 @@ api_burst_limit = 30
 # Two CNAMEs are required at the DNS host: the ACM validation record
 # (from `terraform output acm_validation_cname_*`) and the traffic record
 # pointing at `terraform output custom_domain_target`.
-custom_domain = "checkbook.codeforanchorage.org"
+custom_domain = "alaska-checkbook.codeforanchorage.org"
 
 # Cap concurrent Lambda executions. Cost and blast-radius protection if the
 # WAF is bypassed.

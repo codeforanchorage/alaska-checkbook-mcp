@@ -1,170 +1,155 @@
-# Anchorage Open Checkbook MCP (`anchorage_checkbook` plugin)
+# Checkbook Alaska MCP
 
-Read-only MCP server over the Municipality of Anchorage **Open
-Checkbook** — the public `MOA_OpenCheckbook_Hosted` Feature Service
-(six attribute tables: unaudited non-payroll and payroll expenditures,
-a payroll cost rollup, procurement, revenue, and an empty
-revenue-vs-expenditure table). No auth, no writes, **no geometry** —
-the service's `OC_Point` layer is an empty placeholder for the public
-Experience Builder app and is never exposed.
+Read-only tools over the State of Alaska payment checkbook
+([checkbook.alaska.gov](https://checkbook.alaska.gov)), published by the
+Division of Finance under AS 37.05.210. What was measured about the source is
+in [SOURCE_NOTES.md](../SOURCE_NOTES.md); this page describes the server.
 
-This server exists because the raw service is full of traps that a
-generic ArcGIS wrapper gets wrong: whole fiscal years are
-double-loaded (flagged only by a `Duplicate` column), `PubDate` is an
-ETL snapshot stamp rather than transaction time, amounts are net of
-enormous offsetting entries, fiscal periods run 1–16, and vendor names
-are unnormalized. Every one of these is encoded in tool behavior and
-tool descriptions — see [METHODOLOGY.md](../METHODOLOGY.md) for the
-dedup position and why totals differ from the public dashboard.
+## How it answers
 
-For parcel/assessment questions use the **Anchorage Parcels MCP**; for
-any spatial layer or analysis use the **Anchorage GIS MCP**. The
-server instructions route models there automatically.
+From a SQLite snapshot (`data/alaska_checkbook.sqlite`), not from the portal.
 
-## Tables
+| | |
+|---|---|
+| Source | "Expense Details Updated", `stateofalaska.data.socrata.com/d/qdjq-crxc`, the dataset behind the portal. Open, no key. |
+| Build | `scripts/build_snapshot.py` pulls the whole dataset as CSV (about four requests) and loads it. |
+| Verification | The build fails, changing nothing, unless rows loaded equal the portal's count and net totals agree to the cent, measured before and after the pull. |
+| Archive | A build replaces only the fiscal years present in the pull. A year the portal has stopped serving is kept. A year is never replaced by a pull with under half its rows unless `--allow-shrink` is passed. |
+| Raw copy | Each pull is saved to `data/raw/` as gzipped CSV. Back it up: `data/` is not in git. |
+| Delivery | The file is packaged inside the Lambda. Refresh = rebuild and redeploy. |
+| Live requests | One, by `data_status`, cached ten minutes per container. |
 
-| id | Table | Rows (deduped, 2026-11-24 snapshot) | Notes |
-| -- | ----- | -------------- | ----- |
-| 0 | `OC_UnauditedExpenditure_NonPayroll` | ~349k | Primary table; payee = `Vendor_Name` (~73k NULL or blank rows are journal entries; FY2026 stores them as `''`) |
-| 1 | `OC_UnauditedExpenditure_Payroll` | ~287k | No payee field |
-| 2 | `OC_UnauditedPayroll` | ~150 | Dept × year rollup; **no `Amount`** — measures are `Total_Payroll_Cost`, `Salaries_Wages`, `Overtime`, `Liabilities_Benefits` |
-| 3 | `OC_UnauditedProcurement` | ~36k | POs; FY2025 (~$1.18B) is an outlier (likely bulk encumbrance load) |
-| 4 | `OC_UnauditedRevenue` | ~104k | Payee = `Customer_Business_Name`; **no FY2024 at all**; duplicated in FY2023 *and* FY2026 |
-| 5 | `OC_UnaudRev_vs_Exp` | 0 | Empty upstream; exposed with `status: empty` |
+The file is about 40 MB for four months of data, so a full fiscal year is
+about 120 MB (roughly 20 MB zipped). Lambda's limits are 50 MB for a directly
+uploaded zip and 250 MB unzipped, which the second fiscal year will approach:
+moving the snapshot to S3 (v2 in the work order) is needed before then.
 
-`Fund` and `G_L_Account` are `"code : label"` strings and are split
-into `_code` / `_label` in every output. `Fiscal_Year` is stored as a
-**string**. `Location` is the vendor's billing city/state, not MOA
-geography. FY2026 is partial (through fiscal period 11 at the
-2026-11-24 snapshot) and absent from Procurement entirely.
+## What the data is, and is not
 
-**FY2026 stores bare codes.** `Fund`, `G_L_Account` and
-`Business_Area` hold `'101000'`, `'0000200050'` and `'4000'` on
-FY2026 rows where earlier years hold `'101000 : Areawide General'`
-and `'Police Department'`. `schema/code_labels.json` maps codes back
-to labels: outputs show the label, groupings merge the two forms of
-one code, and the `fund` / `gl_account` / `business_area` filters
-match both. Regenerate the map after a republish with
-`python scripts/refresh_code_labels.py` (the Business_Area
-crosswalk is derived by matching FY2026 payroll totals per code to
-the rollup per department, to the cent). A filter value may be a
-label fragment, a code, or the displayed `code : label` string copied
-back out of a result. A raw `query_checkbook` WHERE is not rewritten —
-filter FY2026 there by code. Two `KNOWN_GAP` caveats flag it:
-`gap: fy2026_bare_codes` when bare codes were resolved in the returned
-rows, and `gap: fy2026_bare_codes_raw_where` whenever the WHERE names
-one of the three coded fields, which is the case where FY2026 rows
-drop out of a label match and nothing comes back to show it.
-
-**Filter values are literal.** `%`, `_` and `\` in a structured filter
-(`vendor_contains`, `name_contains`, `fund`, …) are escaped, so they
-match themselves rather than acting as LIKE wildcards. Only a raw
-`query_checkbook` WHERE can use wildcards.
+- **Unaudited** payments by state departments, updated monthly.
+- **One fiscal year upstream.** The portal holds the current state fiscal year
+  only and empties the dataset each July.
+- **Fiscal year N runs July 1 of N-1 through June 30 of N.** `fiscal_year` is
+  derived from the payment date. The portal's own `FY` label is something else
+  (it showed 2026 for FY2027 payments) and is kept as `portal_fy`.
+- **Not total state spending.** No payroll, no Permanent Fund Dividend
+  payments, and certain payment systems are excluded. State corporations
+  (University of Alaska, Alaska Railroad, AIDEA, AHFC, AGDC, Permanent Fund
+  Corporation) do not appear as spenders, only as payees.
+- **Net amounts.** Negative rows are refunds and corrections.
+- **Aggregates.** "Miscellaneous Benefits" pools confidential payments to
+  individuals (about 18% of dollars, mostly retiree health benefits). It is
+  listed in `aggregate_vendors` in the config and flagged wherever it appears.
+- **Unnormalized vendor names.** One entity can have several spellings.
+- **No contract, purchase-order or bid field.**
+- **Individuals.** Some payees are private persons. Nothing beyond the payment
+  row is loaded: no addresses, no phone numbers, no `alias_dba`.
 
 ## Tools
 
-All tools are read-only (`readOnlyHint`), inject `Duplicate='No'`
-unless `include_duplicates=True` (which prepends a warning), and end
-with a provenance block: source URL + table, effective WHERE, row
-counts, clamp status, and the `PubDate` snapshot date. Field names are
-case-sensitive everywhere.
+Names carry the plugin prefix on the wire: `alaska_checkbook__spending_stats`.
+All are read-only and declare an `outputSchema`.
 
-| Tool | What it does |
-| ---- | ------------ |
-| `list_tables()` | The six tables with live total/deduplicated row counts, measures, dimensions, payee field, and caveats. The discovery entry point. |
-| `get_table_schema(table)` | Fields with type, distinct-value cardinality (via `returnDistinctValues` — the service's `count_distinct` is advertised but **broken**), and per-field trap notes. |
-| `spending_stats(table, group_by[], …filters, measure, stat_type, order, limit)` | The workhorse: server-side net sum + row count (or count/avg/min/max/stddev/var/percentile_cont), grouped by one or more fields. Labels every figure **net**; states FY2024's absence on Revenue; flags the Procurement FY2025 outlier. |
-| `search_by_vendor(name_contains, table, fiscal_year, limit)` | Distinct payee **spellings** with per-spelling net total + row count. Never merges spellings (names are unnormalized upstream); always excludes NULL and blank payees; no `UPPER()` (backend LIKE is case-insensitive). |
-| `top_vendors(fiscal_year, business_area, table, n)` | Ranking wrapper; excludes NULL/blank payees and the `'Refunds'` label, and says so. |
-| `get_line_items(table, …filters, order_by, limit, offset)` | Raw rows via structured filters only; compact pipe-delimited table; hard cap 500 with a **bookended** TRUNCATED banner quoting the true match count. |
-| `list_field_values(table, field, limit)` | Distinct values of a dimension field; splits `code : label`; notes that periods 13–16 are year-end adjustments. |
-| `query_checkbook(table, where, out_fields, order_by, limit, offset)` | Escape hatch. WHERE validated against injection *shapes* (`UNION SELECT`), never bare tokens — vendors like `Credit Union 1` and `IBEW Local Union 1547` are queryable. Still injects `Duplicate='No'`; rejects `PubDate` date filters and unbalanced parentheses (which could otherwise close the wrapper and bypass the duplicate filter). A page whose `offset` is past the last matching row says so instead of reporting that nothing matched. |
+| Tool | Purpose |
+|---|---|
+| `data_status` | Fiscal years held with rows, net total and date range; snapshot date; live comparison with the portal and whether the snapshot is behind |
+| `spending_stats` | Row count and net total, optionally grouped by up to three fields; `stat_type` adds avg, min, max or median |
+| `search_by_vendor` | Case-insensitive substring search; each spelling listed separately with its own total |
+| `top_vendors` | Ranking by net total with filters; aggregates flagged, or left out with `exclude_aggregates` |
+| `get_line_items` | Payment rows with filters, sort, limit and offset |
+| `list_field_values` | Distinct values of a field with rows and net total: how to find exact names |
+| `query_checkbook` | Escape hatch: one SQL WHERE expression over the fields |
+
+### Filters
+
+`fiscal_year`, `month` (calendar, 1-12), `date_from`, `date_to`, `department`,
+`division`, `expense_category`, `expense_type`, `fund` (code), `fund_name`,
+`payment_method`, `vendor` (exact spelling), `vendor_contains`, `vendor_state`,
+`min_amount`, `max_amount`. The vendor tools take the subset that does not
+name a vendor.
+
+A text filter is matched exactly (ignoring case) when the value is a real
+value, otherwise as a substring; when a substring matches several values the
+response says which. A value that matches nothing is an error carrying the
+closest real values, never an empty result.
+
+### Fields
+
+`fiscal_year`, `month`, `payment_date`, `department`, `division`,
+`expense_category`, `expense_type`, `description`, `fund`, `fund_name`,
+`vendor`, `vendor_state`, `payment_method`, `check_number`, `transaction_id`,
+`invoice_number`, `invoice_date`, `amount`, `dept_code`, `division_code`,
+`expense_code`, `expense_description`, `issue_date`, `payment_status`,
+`portal_fy`, `portal_period`, `row_id`, `source`.
+
+These are the State's names. The portal's app calls department `org1`,
+division `org2`, expense category `org3` and expense type `expense_category`;
+`query_checkbook` answers a portal-style name with the name to use instead.
+
+### Output
+
+- The first line is `TOTAL MATCHING`: the full count and net total, whatever
+  the limit.
+- Qualifications follow as `NOTE:` lines, then a compact pipe-delimited table.
+- Every response ends with a provenance block: source, snapshot date, fiscal
+  years held, filters applied, retrieval time.
+- A clamped limit prints `LIMIT CLAMPED: requested N, used M`.
+- Text is capped at 80,000 characters; rows are dropped from the end with a
+  `TRUNCATED` note until it fits.
+
+Each `NOTE:` is also a structured caveat with a stable code: `NET_OF_REFUNDS`,
+`PARTIAL_YEAR`, `ALL_YEARS_COMBINED`, `YEAR_NOT_PUBLISHED`, `AGGREGATE_VENDOR`,
+`VENDOR_SPELLING_VARIANTS`, `TRUNCATED`, `LIMIT_CLAMPED`, `NO_ROWS_MATCHED`,
+`OFFSET_PAST_END`, `SUBSTRING_MATCH`, `NOT_TOTAL_STATE_SPENDING`,
+`VENDOR_STATE_IS_NOT_GEOGRAPHY`, `SNAPSHOT_STALE`, `LIVE_CHECK_UNAVAILABLE`.
+
+### A fiscal year that is not held
+
+Asking for a year the snapshot lacks is answered, not refused: the text opens
+`FY2025 IS NOT PUBLISHED HERE`, and the structured result has
+`status: "year_not_published"` and no totals. A held year with no matching
+rows is a different result (`status: "ok"`, caveat `NO_ROWS_MATCHED`).
+
+### `query_checkbook`
+
+One filter expression: comparison operators, `AND`/`OR`/`NOT`, `IN`,
+`BETWEEN`, `LIKE` (case-insensitive), `IS NULL`, and the functions `upper`,
+`lower`, `trim`, `length`, `substr`, `instr`, `replace`, `coalesce`, `ifnull`,
+`nullif`, `abs`, `round`, `strftime`, `date`.
+
+Three layers keep it to that:
+
+1. A validator rejects statement shapes (`UNION ... SELECT`, any `SELECT`,
+   `;`, comments, quoted identifiers) outside string literals. Words inside
+   quotes are data: `vendor LIKE '%UNION%'` is a normal question.
+2. Every bare word must be a field, a keyword or a listed function.
+3. The query runs on a read-only connection under a SQLite authorizer that
+   permits reading the `payments` columns and calling the listed functions,
+   and nothing else. A query running past the tool's time budget is stopped.
 
 ## Configuration
 
-`config-anchorage-checkbook.yaml` is the reference deployment config:
-it enables only this plugin, carries the model-facing `instructions:`
-block (the data traps, stated once for every consumer), and names its
-own Lambda (`anchorage-checkbook-mcp-staging`, us-west-2, 512 MB / 28 s).
-
 ```yaml
 plugins:
-  anchorage_checkbook:
+  alaska_checkbook:
     enabled: true
-    service_url: "https://services2.arcgis.com/Ce3DhLRthdwbHlfF/arcgis/rest/services/MOA_OpenCheckbook_Hosted/FeatureServer"
-    city_name: "Municipality of Anchorage"
-    timeout: 20   # must sit under the 28 s Lambda timeout
+    snapshot_path: "data/alaska_checkbook.sqlite"
+    timeout: 10              # whole tool call, seconds
+    live_check_timeout: 6    # data_status's one request to the portal
+    aggregate_vendors:
+      - "Miscellaneous Benefits"
 ```
 
-### Schema drift check
+The `instructions:` block in `config-alaska-checkbook.yaml` states dated facts
+(years held, pull date, last payment date). `tests/test_instructions.py`
+compares them with the snapshot and fails after a rebuild until they are
+brought up to date.
 
-The six table schemas are vendored at
-`plugins/anchorage_checkbook/schema/checkbook_tables.json`. On every
-cold start the plugin diffs live field names per table against the
-`TABLES` registry and logs a loud structured warning (`SCHEMA DRIFT
-DETECTED`) — but keeps serving (degraded > down). To refresh the
-snapshot, re-run the fetch for tables 0–5 and update both the JSON and
-`TABLES` in `plugins/anchorage_checkbook/plugin.py`.
+## Not built yet
 
-## Run and test locally (Windows / PowerShell)
-
-```powershell
-# Serve the checkbook config on http://localhost:8000/mcp
-Copy-Item config-anchorage-checkbook.yaml config.yaml
-$env:PYTHONUTF8 = "1"   # local_server.py prints emoji; avoids cp1252 errors
-python scripts/local_server.py
-
-# Unit tests (mocked HTTP)
-python -m pytest tests/test_anchorage_checkbook_plugin.py -v
-
-# Live acceptance tests T1-T16 against the real MOA service
-$env:CHECKBOOK_LIVE_TESTS = "1"
-python -m pytest tests/test_anchorage_checkbook_acceptance.py -v
-
-# Full MCP lifecycle over streamable HTTP (Git Bash; requires jq)
-./scripts/test_streamable_http.sh http://localhost:8000/mcp \
-  anchorage_checkbook__list_tables '{}'
-```
-
-On macOS/Linux use `cp`/`export` instead of the PowerShell forms.
-
-## Fork this for another city
-
-Unlike the parcels plugin there is no `field_map` — a checkbook's
-semantics (which fields are dollar measures, which field names the
-payee, which are coded strings, which years are broken) are structural
-to the dataset. To retarget:
-
-1. Point `service_url` at your city's checkbook Feature Service.
-2. Rewrite the `TABLES` registry in
-   `plugins/anchorage_checkbook/plugin.py` — one `TableInfo` per
-   table, with your measures/dimensions/entity fields and your own
-   verified caveats.
-3. Re-vendor `schema/checkbook_tables.json`.
-4. Re-verify the traps: your ETL will have different ones. The
-   acceptance-test structure in
-   `tests/test_anchorage_checkbook_acceptance.py` shows how to pin
-   them.
-
-## Deploying to AWS Lambda
-
-This fork's Terraform state lives in the shared
-`anchorage-gis-opencontext-tfstate` bucket under the
-`anchorage-checkbook-staging` / `anchorage-checkbook-prod` workspaces
-(the parcels and GIS servers own the other workspaces — never deploy
-into theirs). `scripts/deploy.sh` defaults to the checkbook
-workspaces.
-
-```bash
-cp config-anchorage-checkbook.yaml config.yaml
-python scripts/local_server.py            # smoke test locally first
-./scripts/deploy.sh --environment staging
-cd terraform/aws && terraform output -raw api_gateway_url
-```
-
-Cost controls are in the tfvars: reserved concurrency, API Gateway
-rate/burst/daily quota, WAF per-IP rate limit, CloudWatch alarms, and
-14-day log retention. Production adds the
-`checkbook.codeforanchorage.org` custom domain (two Dreamhost CNAMEs:
-ACM validation + traffic; see `terraform output acm_validation_cname_*`
-and `custom_domain_target`).
+- The snapshot in S3 with a scheduled rebuild (v2).
+- Earlier fiscal years. The Division of Finance page that linked Payment
+  Detail Reports is gone; there is no public source today.
+- The other AS 37.05.210 reports, which are open datasets on the same domain:
+  revenue detail, fund balance, employee counts, and the quasi-corporation
+  files (see SOURCE_NOTES.md section 8).

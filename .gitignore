@@ -238,3 +238,8 @@ examples/
 
 # Claude Code local settings
 .claude/
+
+# Checkbook Alaska snapshot and raw pulls. Built by scripts/build_snapshot.py;
+# too large and too often rebuilt for git. BACK UP data/raw/ elsewhere: the
+# portal drops each fiscal year in July and these files are the only copy.
+data/

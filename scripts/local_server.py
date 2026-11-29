@@ -46,7 +46,7 @@ else:
         sys.exit(
             f"Config file not found: {Path(_config_source).resolve()}\n"
             "Create it from the tracked copy first:\n"
-            "    cp config-anchorage-checkbook.yaml config.yaml"
+            "    cp config-alaska-checkbook.yaml config.yaml"
         )
     with open(_config_source, encoding="utf-8") as f:
         config = yaml.safe_load(f)

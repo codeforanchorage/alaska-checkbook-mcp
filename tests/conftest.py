@@ -1,47 +1,213 @@
 """Shared pytest fixtures.
 
-The MCP server keeps its PluginManager and MCPServer as module-level
-globals in ``server.http_handler`` so a warm Lambda container can reuse
-them across invocations. That is right for production and hostile to
-tests: anything a test assigns to those names outlives the test and is
-visible to every test that runs afterwards, in any file.
-
-That is not hypothetical. ``test_http_handler.py`` installs a MagicMock
-to prove the initializer reuses an existing instance; the Lambda
-adapter's cleanup path then does ``await _plugin_manager.shutdown()``,
-and a plain MagicMock is not awaitable, so ``test_aws_lambda.py`` failed
-with "'MagicMock' object can't be awaited". It only stayed hidden
-because test_aws_lambda sorts before test_http_handler alphabetically --
-running the two files in the other order, or shuffling test order, or
-renaming either file, surfaces it.
-
-Restoring the globals around every test fixes the whole class of
-problem rather than the one instance of it.
+The plugin tests run against a small synthetic snapshot built by the same
+loader (``plugins.alaska_checkbook.snapshot.load_rows``) that builds the
+shipped one, so they need neither the network nor the real data file.
 """
+
+import asyncio
+import itertools
 
 import pytest
 
+from plugins.alaska_checkbook import snapshot
+
+_ids = itertools.count(1)
+
+
+def upstream_row(
+    date,
+    vendor,
+    amount,
+    department="Department of Administration",
+    division="Division of Finance",
+    category="Non-Interagency Svcs",
+    expense_type="Software Licensing",
+    fund=("1004", "General Fund"),
+    description="",
+    state="AK",
+    method="Electronic",
+    fy="2026",
+):
+    """One record shaped like the upstream dataset (upstream column names)."""
+    return {
+        "fy": fy,
+        "period": str(int(date[5:7])),
+        "transaction_date": f"{date}T00:00:00.000",
+        "dept": "2",
+        "department_name": department,
+        "division": "DIV",
+        "division_name": division,
+        "expense_category": category,
+        "expense_type": expense_type,
+        "description": description,
+        "fund": fund[0],
+        "fund_name": fund[1],
+        "vendor_name": vendor,
+        # Present upstream, never loaded: the test for that depends on it.
+        "alias_dba": "PMB #550",
+        "state": state,
+        "issue_date": f"{date}T00:00:00.000",
+        "check_number": "123",
+        "payment_method": method,
+        "payment_status": "Paid",
+        "transaction": "AD-01-AD270000073-1",
+        "invoice_number": "INV-1",
+        "invoice_date": f"{date}T00:00:00.000",
+        "amount": amount,
+        "expense": "3058",
+        "expense_name": expense_type,
+        "expense_description": "Standard description",
+        ":id": f"row-{next(_ids)}",
+    }
+
+
+DOT = "Department of Transportation and Public Facilities"
+DEED = "Department of Education and Early Development"
+
+# FY2027 (July 2026 on), the partial current year.
+FY2027_ROWS = [
+    (
+        "2026-07-01",
+        "Miscellaneous Benefits",
+        "1713061.25",
+        dict(
+            expense_type="Retirement Benefits",
+            category="Benefits",
+            state="",
+            fund=("1097", "Group Health & Life Benefits"),
+        ),
+    ),
+    ("2026-07-15", "Municipality Of Anchorage", "29000.00", dict(department=DOT)),
+    ("2026-08-03", "Municipality Of Anchorage", "349.99", dict(department=DOT)),
+    ("2026-08-04", "Municpality Of Anchorage", "4688.00", {}),
+    (
+        "2026-08-12",
+        "Anchorage School District",
+        "28095910.00",
+        dict(
+            department=DEED,
+            category="Grants",
+            expense_type="State and Federal Sub-Recipient Pass-Thru Grants",
+            fund=("3201", "Public Education Fund"),
+        ),
+    ),
+    (
+        "2026-09-02",
+        "Colaska Inc",
+        "500000.00",
+        dict(
+            department=DOT,
+            category="Structures and Infrastructure",
+            expense_type="Highways",
+        ),
+    ),
+    (
+        "2026-09-09",
+        "Colaska Inc",
+        "-12000.50",
+        dict(
+            department=DOT,
+            category="Structures and Infrastructure",
+            expense_type="Highways",
+        ),
+    ),
+    (
+        "2026-09-20",
+        "IBEW Local Union 1547",
+        "2500.00",
+        dict(description="Training; apprenticeship"),
+    ),
+    ("2026-10-01", "Credit Union 1", "150.00", dict(method="Check")),
+    (
+        "2026-10-28",
+        "Xerox Corporation",
+        "225.17",
+        dict(description="Xerox copier maintenance", state="CA"),
+    ),
+]
+# FY2026 (a closed year the portal no longer serves).
+FY2026_ROWS = [
+    ("2026-01-10", "Colaska Inc", "100000.00", dict(department=DOT, fy="2025")),
+    ("2026-06-30", "Xerox Corporation", "300.00", dict(fy="2025")),
+]
+
+
+def build_rows(specs):
+    return [upstream_row(d, v, a, **kw) for d, v, a, kw in specs]
+
+
+def build_db(path, specs=None, **kwargs):
+    conn = snapshot.connect_rw(path)
+    snapshot.load_rows(
+        conn,
+        build_rows(specs if specs is not None else FY2026_ROWS + FY2027_ROWS),
+        pulled_at="2026-11-29T17:00:00Z",
+        **kwargs,
+    )
+    conn.close()
+    return path
+
+
+@pytest.fixture
+def db_path(tmp_path):
+    # The archive is built the way it grows in production: the closed
+    # year first, then the current one.
+    path = tmp_path / "checkbook.sqlite"
+    build_db(path, FY2026_ROWS)
+    build_db(
+        path,
+        FY2027_ROWS,
+        upstream={
+            "count": len(FY2027_ROWS),
+            "total_cents": 3033388391,
+            "last_modified": "Mon, 09 Nov 2026 19:35:29 GMT",
+        },
+    )
+    return path
+
 
 @pytest.fixture(autouse=True)
-def reset_checkbook_shared_state():
-    """The plugin keeps table metadata and the snapshot date at module
-    level so a warm Lambda container fetches them once. Tests build many
-    plugins against the same URL with different fakes, so that state is
-    cleared around every test."""
-    from plugins.anchorage_checkbook import plugin as checkbook
+def reset_live_check():
+    """data_status caches its live comparison at module level so a warm
+    Lambda container asks the portal once; tests must not share it."""
+    from plugins.alaska_checkbook import plugin as checkbook
 
-    checkbook._SHARED_STATE.clear()
+    checkbook._LIVE_CHECK.clear()
     yield
-    checkbook._SHARED_STATE.clear()
+    checkbook._LIVE_CHECK.clear()
+
+
+@pytest.fixture
+def plugin(db_path):
+    from plugins.alaska_checkbook.plugin import AlaskaCheckbookPlugin
+
+    instance = AlaskaCheckbookPlugin({"enabled": True, "snapshot_path": str(db_path)})
+    assert asyncio.run(instance.initialize())
+
+    async def no_network():
+        raise RuntimeError("tests must stub the live check")
+
+    instance._fetch_upstream_totals = no_network
+    yield instance
+    asyncio.run(instance.shutdown())
+
+
+@pytest.fixture
+def call(plugin):
+    """Call a tool and return its ToolResult."""
+
+    def _call(tool, **arguments):
+        return asyncio.run(plugin.execute_tool(tool, arguments))
+
+    return _call
 
 
 @pytest.fixture(autouse=True)
 def reset_http_handler_globals():
-    """Snapshot and restore ``server.http_handler``'s module globals.
-
-    Autouse, so a test that stubs these out cannot leak into any later
-    test regardless of file or execution order.
-    """
+    """``server.http_handler`` keeps its PluginManager and MCPServer as
+    module globals so a warm Lambda can reuse them; restore them around
+    every test so nothing a test installs leaks into the next."""
     from server import http_handler
 
     saved_plugin_manager = http_handler._plugin_manager

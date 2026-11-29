@@ -14,9 +14,9 @@ fi
 BASE_URL="${1:-http://localhost:8000/mcp}"
 # Optional: tool to call in step 3 and its JSON arguments, e.g.:
 #   ./scripts/test_streamable_http.sh http://localhost:8000/mcp \
-#     anchorage_checkbook__top_vendors '{"fiscal_year": 2025}'
-DEFAULT_TOOL_ARGS='{"name_contains": "chugach", "limit": 5}'
-TOOL_NAME="${2:-anchorage_checkbook__search_by_vendor}"
+#     alaska_checkbook__top_vendors '{"fiscal_year": 2027}'
+DEFAULT_TOOL_ARGS='{"name": "anchorage", "limit": 5}'
+TOOL_NAME="${2:-alaska_checkbook__search_by_vendor}"
 TOOL_ARGS="${3:-$DEFAULT_TOOL_ARGS}"
 
 echo "=========================================="

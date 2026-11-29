@@ -1,10 +1,9 @@
-lambda_name = "anchorage-checkbook-mcp-staging"
+lambda_name = "alaska-checkbook-mcp-staging"
 stage_name  = "staging"
 aws_region  = "us-west-2"
 config_file = "config.yaml"
-# 512 MB / 28 s: every checkbook tool is a single attribute query or
-# server-side statistics call against one Feature Service table -- no
-# geometry, no polygon caches, no batch workloads.
+# 512 MB / 28 s: every tool is a few SQLite queries against the snapshot
+# file packaged with the function.
 lambda_memory = 512
 # Kept in sync with config.yaml, which WINS for this variable and for
 # lambda_memory (main.tf reads `local.config.aws.*` first and only falls back

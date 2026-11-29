@@ -30,7 +30,7 @@ show_usage() {
     echo ""
     echo "Options:"
     echo "  --environment, -e   Deployment environment: staging or prod (required)"
-    echo "  --tfworkspace, -w   Terraform workspace name (default: anchorage-checkbook-staging or anchorage-checkbook-prod)"
+    echo "  --tfworkspace, -w   Terraform workspace name (default: alaska-checkbook-staging or alaska-checkbook-prod)"
     echo "  --yes, -y           Skip the interactive apply confirmation (non-interactive runs)"
     echo "  --allow-dirty       Package the working tree even with uncommitted changes"
     echo "                      (emergencies only; the build is stamped as dirty)"
@@ -86,15 +86,14 @@ if [ "$ENVIRONMENT" != "staging" ] && [ "$ENVIRONMENT" != "prod" ]; then
 fi
 
 # Default workspace per environment when not explicitly provided.
-# NOTE: this fork deploys the CHECKBOOK server. The parcels and GIS
-# servers live in the anchorage-parcels-* / anchorage-gis-* workspaces
-# of the same state bucket -- never point this script at those or
-# terraform will plan to rename their Lambdas.
+# NOTE: this fork deploys the CHECKBOOK ALASKA server, which has its own
+# state bucket (terraform/aws/backend.tf). Never point this script at
+# another server's workspace: terraform would plan to rename its Lambda.
 if [ -z "$TF_WORKSPACE" ]; then
     if [ "$ENVIRONMENT" = "prod" ]; then
-        TF_WORKSPACE="anchorage-checkbook-prod"
+        TF_WORKSPACE="alaska-checkbook-prod"
     else
-        TF_WORKSPACE="anchorage-checkbook-staging"
+        TF_WORKSPACE="alaska-checkbook-staging"
     fi
 fi
 
@@ -105,7 +104,7 @@ echo ""
 # Check if config.yaml exists
 if [ ! -f "config.yaml" ]; then
     echo -e "${RED}❌ Error: config.yaml not found${NC}"
-    echo "Create it from the tracked copy: cp config-anchorage-checkbook.yaml config.yaml"
+    echo "Create it from the tracked copy: cp config-alaska-checkbook.yaml config.yaml"
     exit 1
 fi
 
@@ -113,11 +112,21 @@ fi
 # check below cannot see an edit to it. It must equal the tracked copy, or
 # the build ships settings that are in no commit while BUILD_INFO.json says
 # the tree was clean.
-if ! cmp -s config.yaml config-anchorage-checkbook.yaml; then
-    echo -e "${RED}❌ Error: config.yaml differs from config-anchorage-checkbook.yaml${NC}"
+if ! cmp -s config.yaml config-alaska-checkbook.yaml; then
+    echo -e "${RED}❌ Error: config.yaml differs from config-alaska-checkbook.yaml${NC}"
     echo "config.yaml is the file that ships; the tracked copy is the source of truth."
-    echo "Make the change in config-anchorage-checkbook.yaml, commit it, then:"
-    echo "  cp config-anchorage-checkbook.yaml config.yaml"
+    echo "Make the change in config-alaska-checkbook.yaml, commit it, then:"
+    echo "  cp config-alaska-checkbook.yaml config.yaml"
+    exit 1
+fi
+
+# The snapshot is the data this server answers from. It is gitignored (a
+# 40 MB+ binary that changes monthly), so, like config.yaml, the clean-tree
+# check cannot see it: it must exist and be internally consistent here.
+SNAPSHOT="data/alaska_checkbook.sqlite"
+if [ ! -f "$SNAPSHOT" ]; then
+    echo -e "${RED}❌ Error: $SNAPSHOT not found${NC}"
+    echo "Build it first: python scripts/build_snapshot.py"
     exit 1
 fi
 
@@ -205,7 +214,7 @@ if [ $EXIT_CODE -eq 1 ]; then
     echo "You must enable exactly ONE plugin in config.yaml."
     echo ""
     echo "To enable a plugin, set 'enabled: true' for:"
-    echo "  • anchorage_checkbook"
+    echo "  • alaska_checkbook"
     echo "  • A custom plugin in custom_plugins/"
     echo ""
     echo "See docs/GETTING_STARTED.md for setup instructions."
@@ -311,6 +320,20 @@ cp requirements.txt "$PACKAGE_DIR/" 2>/dev/null || true
 # that once the server `instructions` block is included.
 cp config.yaml "$PACKAGE_DIR/"
 
+# Ship the snapshot INSIDE the package, at the path config.yaml names
+# (plugins.alaska_checkbook.snapshot_path, relative to the package root).
+# The check refuses a file whose per-year totals do not match its rows,
+# and prints what is about to go live.
+echo "Checking snapshot..."
+if ! SNAPSHOT_INFO=$("$PYTHON" scripts/check_snapshot.py "$SNAPSHOT"); then
+    echo -e "${RED}❌ Error: snapshot check failed${NC}"
+    exit 1
+fi
+echo "$SNAPSHOT_INFO"
+SNAPSHOT_PULLED=$("$PYTHON" scripts/check_snapshot.py "$SNAPSHOT" --pulled-at)
+mkdir -p "$PACKAGE_DIR/data"
+cp "$SNAPSHOT" "$PACKAGE_DIR/data/"
+
 # Install Python dependencies into package directory
 echo "Installing Python dependencies..."
 
@@ -395,9 +418,9 @@ BUILD_LOCKED=false
 [ -n "$UV" ] && BUILD_LOCKED=true
 BUILD_DIRTY=false
 [ -n "$GIT_DIRTY" ] && BUILD_DIRTY=true
-printf '{"commit": "%s", "dirty": %s, "locked": %s}\n' \
-    "$GIT_COMMIT" "$BUILD_DIRTY" "$BUILD_LOCKED" > "$PACKAGE_DIR/BUILD_INFO.json"
-echo "Build: commit ${GIT_COMMIT:0:7} dirty=${BUILD_DIRTY} locked=${BUILD_LOCKED}"
+printf '{"commit": "%s", "dirty": %s, "locked": %s, "snapshot_pulled_at": "%s"}\n' \
+    "$GIT_COMMIT" "$BUILD_DIRTY" "$BUILD_LOCKED" "$SNAPSHOT_PULLED" > "$PACKAGE_DIR/BUILD_INFO.json"
+echo "Build: commit ${GIT_COMMIT:0:7} dirty=${BUILD_DIRTY} locked=${BUILD_LOCKED} snapshot=${SNAPSHOT_PULLED}"
 
 # Create zip file. Remove the previous archive first: `zip -r` UPDATES an
 # existing one, so files deleted since the last build would stay in it.

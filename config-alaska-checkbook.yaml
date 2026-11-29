@@ -1,0 +1,119 @@
+---
+server_name: "Checkbook Alaska MCP"
+# Surfaced in the MCP `initialize` response as serverInfo.version. Bump it
+# with any behaviour change worth telling a client apart by.
+server_version: "1.0.0"
+description: "State of Alaska payment checkbook (Checkbook Alaska) - who the State paid, by department, purpose and fund, with the data's gaps and traps built in"
+organization: "State of Alaska"
+
+# Per-deployment guidance returned in the MCP `initialize` response. It
+# reaches every consumer before any tool is called, so the data traps are
+# stated here. The dated facts are checked against the shipped snapshot by
+# tests/test_instructions.py: after a rebuild that changes them, the test
+# fails until this text is brought up to date.
+instructions: |
+  You are connected to Checkbook Alaska: UNAUDITED State of Alaska
+  payment data from the Division of Finance (checkbook.alaska.gov),
+  republished there monthly. This server does not query the portal; it
+  answers from its own snapshot, pulled 2026-11-29 from portal data last
+  modified 2026-11-09. data_status reports the snapshot date and whether
+  the portal has newer data.
+
+  Facts to apply to every number you report:
+  - Years held: FY2027 only, and it is PARTIAL (payments 2026-07-01
+    through 2026-10-28). The state fiscal year N runs July 1 of N-1
+    through June 30 of N. A year not held is NOT PUBLISHED HERE, which
+    is different from zero spending: the portal publishes only the
+    current fiscal year and removes the last one each July. Never
+    report $0 for a year this server does not hold, and never present
+    a partial year as a full-year total.
+  - fiscal_year is derived from the payment date. The portal's own
+    "FY" label is not the state fiscal year (it shows 2026 for these
+    FY2027 payments) and is kept only as portal_fy.
+  - This is NOT total state spending. Not in the data: state payroll,
+    Permanent Fund Dividend payments, and certain payment systems.
+    State corporations (University of Alaska, Alaska Railroad, AIDEA,
+    AHFC, AGDC, Permanent Fund Corporation) are absent as spenders;
+    they appear only as payees of state departments.
+  - Some rows are aggregates, not payees. "Miscellaneous Benefits"
+    (about 18% of dollars) pools confidential payments to individuals:
+    mostly retiree health benefits, also public assistance and
+    similar. Never present it as a company or as the top vendor; say
+    what it is when it appears in a ranking.
+  - Vendor names are unnormalized: one entity can appear under several
+    spellings ("Municipality Of Anchorage" and "Municpality Of
+    Anchorage"). search_by_vendor lists spellings separately; never
+    assume one spelling's total covers the entity.
+  - Some payees are private individuals (travel reimbursements, small
+    payments). Report what a question needs; do not compile profiles
+    of individuals.
+  - Dollar figures are NET: negative rows (refunds, corrections) are
+    included. Totals from these tools are net totals.
+  - vendor_state is the vendor's address, not where money was spent.
+    Build no geographic analysis on it.
+  - There is no contract, purchase-order or bid field. The data says
+    who was paid, by which department and division, from which fund,
+    for which expense category and type. It does not say why, or under
+    which contract.
+
+  Aggregate questions are spending_stats calls, not row listings.
+  Worked example -- "what did each department pay out this fiscal
+  year?":
+    spending_stats(group_by=['department'], fiscal_year=2027)
+  Worked example -- "how much did the State pay the Municipality of
+  Anchorage?":
+    search_by_vendor(name='anchorage')
+  then add up only the spellings that are the Municipality, and say
+  which ones you added.
+
+  Typical flow: data_status to see what is held; spending_stats for
+  totals and breakdowns; search_by_vendor or top_vendors for payees;
+  get_line_items for individual payments; list_field_values to find
+  the exact department, category or fund name; query_checkbook only
+  when the other tools cannot express the filter.
+
+  Every response ends with a provenance block (source, snapshot date,
+  filters applied). Keep it when you report results. All tools are
+  READ-ONLY and safe to call without confirmation.
+
+  Routing: Municipality of Anchorage spending is on the Anchorage
+  Municipal Checkbook server. Alaska statutes (AS 37.05.210 and
+  37.05.215 govern Checkbook Alaska) and bills are on the Alaska
+  Legislature server.
+
+plugins:
+  alaska_checkbook:
+    enabled: true
+    # Built by `python scripts/build_snapshot.py`, gitignored, and packaged
+    # into the Lambda by scripts/deploy.sh. Relative to the package root.
+    snapshot_path: "data/alaska_checkbook.sqlite"
+    # Time budget for one WHOLE tool call. Every tool is a few local SQLite
+    # queries; the budget only stops a pathological query_checkbook WHERE.
+    # timeout + live_check_timeout MUST stay below lambda_timeout (28s).
+    timeout: 10
+    # data_status makes the server's only outbound request, to the portal.
+    live_check_timeout: 6
+    # Vendor names that are pooled confidential payments, not payees.
+    aggregate_vendors:
+      - "Miscellaneous Benefits"
+
+aws:
+  region: "us-west-2"
+  # NOT read by Terraform. main.tf takes the function name from
+  # var.lambda_name (terraform/aws/<env>.tfvars); `./scripts/deploy.sh -e
+  # staging|prod` decides the environment. Only scripts/local_server.py
+  # reads this, to derive a display name.
+  lambda_name: "alaska-checkbook-mcp-staging"
+  # lambda_memory and lambda_timeout DO take precedence over the matching
+  # variables in <env>.tfvars (see the locals block in terraform/aws/main.tf),
+  # and this one file feeds BOTH staging and prod.
+  # 512 MB: SQLite reads the snapshot from disk a page at a time; the file
+  # is never loaded whole.
+  lambda_memory: 512
+  # MUST stay under the API Gateway integration timeout (29s, a hard REST
+  # limit), so the Lambda self-terminates before the gateway gives up.
+  lambda_timeout: 28
+
+logging:
+  level: "INFO"
+  format: "json"

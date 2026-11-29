@@ -1,18 +1,18 @@
 """Invariants on the shipped deployment configuration.
 
 Unlike the rest of the suite, these tests read the REAL files this fork
-deploys (``config-anchorage-checkbook.yaml``, ``config.yaml``,
+deploys (``config-alaska-checkbook.yaml``, ``config.yaml``,
 ``terraform/aws/*.tfvars``) rather than fixtures. They exist because the
 values below are only wrong at runtime, in production, under load -- there is
 no unit under test that would otherwise notice.
 
 Which file is authoritative: ``config.yaml`` is what ``scripts/deploy.sh``
 packages, but it is GITIGNORED, so a fresh clone (and CI) does not have it.
-``config-anchorage-checkbook.yaml`` is the tracked source of truth. The two
+``config-alaska-checkbook.yaml`` is the tracked source of truth. The two
 must stay byte-identical; that is pinned below, and the ladder is asserted
 against the tracked copy so these tests are meaningful in CI.
 
-Scope: ``anchorage_checkbook``, the only plugin this fork ships or configures.
+Scope: ``alaska_checkbook``, the only plugin this fork ships or configures.
 """
 
 import re
@@ -22,12 +22,12 @@ import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-CONFIG_TRACKED = REPO_ROOT / "config-anchorage-checkbook.yaml"
+CONFIG_TRACKED = REPO_ROOT / "config-alaska-checkbook.yaml"
 CONFIG_DEPLOYED = REPO_ROOT / "config.yaml"
 TFVARS = REPO_ROOT / "terraform" / "aws"
 
 # The one plugin this fork actually runs (one fork = one MCP server).
-PLUGIN = "anchorage_checkbook"
+PLUGIN = "alaska_checkbook"
 
 # API Gateway REST integrations time out at 29 seconds. This is a hard AWS
 # service limit -- not a quota, not adjustable by support -- so every timeout
@@ -80,13 +80,14 @@ class TestTimeoutLadder:
     def test_plugin_timeout_leaves_headroom_to_return(self):
         """The plugin must finish AND render its response inside the Lambda.
 
-        Checkbook responses are assembled after the upstream call returns --
-        code/label splitting, money formatting, provenance -- so the gap has
-        to cover more than the HTTP round trip.
+        data_status is the worst case: its local queries share the tool
+        budget, and its one live request to the portal has a timeout of its
+        own on top. Both must end before the Lambda does.
         """
         config = _load(CONFIG_TRACKED)
-        headroom = (
-            config["aws"]["lambda_timeout"] - config["plugins"][PLUGIN]["timeout"]
+        plugin = config["plugins"][PLUGIN]
+        headroom = config["aws"]["lambda_timeout"] - (
+            plugin["timeout"] + plugin["live_check_timeout"]
         )
         assert headroom >= 5, (
             f"only {headroom}s between the plugin timeout and the Lambda "
@@ -107,7 +108,7 @@ class TestTerraformAgreesWithConfig:
     @pytest.mark.parametrize("key", ["lambda_timeout", "lambda_memory"])
     def test_tfvars_matches_config(self, env, key):
         assert _tfvar_int(env, key) == _load(CONFIG_TRACKED)["aws"][key], (
-            f"{key} differs between config-anchorage-checkbook.yaml "
+            f"{key} differs between config-alaska-checkbook.yaml "
             f"(authoritative) and {env}.tfvars; main.tf reads the config "
             f"first, so the tfvars value is silently ignored"
         )
@@ -117,7 +118,7 @@ class TestConfigCopiesInSync:
     """The tracked config and the deployed config must be identical.
 
     deploy.sh packages ``config.yaml``, which is gitignored;
-    ``config-anchorage-checkbook.yaml`` is the tracked copy that code review
+    ``config-alaska-checkbook.yaml`` is the tracked copy that code review
     actually sees. Nothing enforces the relationship at deploy time, so a fix
     applied to only one of them ships half-applied -- or, worse, is reviewed
     in one file and deployed from the other.
@@ -130,7 +131,7 @@ class TestConfigCopiesInSync:
                 "the tracked copy is asserted on directly"
             )
         assert CONFIG_DEPLOYED.read_bytes() == CONFIG_TRACKED.read_bytes(), (
-            "config.yaml and config-anchorage-checkbook.yaml have drifted "
+            "config.yaml and config-alaska-checkbook.yaml have drifted "
             "apart; deploy.sh ships config.yaml"
         )
 

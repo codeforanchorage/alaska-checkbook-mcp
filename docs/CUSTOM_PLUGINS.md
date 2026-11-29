@@ -27,7 +27,7 @@ Custom plugins allow you to integrate OpenContext with your own APIs, databases,
        api_key: "${MY_API_KEY}"
    ```
 
-4. Deploy: `./scripts/deploy.sh --environment staging`
+4. Deploy: `bash scripts/deploy.sh --environment staging`
 
 ## Plugin Structure
 
@@ -318,12 +318,12 @@ def __init__(self, config: Dict[str, Any]) -> None:
 ## Reference
 
 - [Plugin Template](../custom_plugins/template/plugin_template.py)
-- [Checkbook plugin](../plugins/anchorage_checkbook/plugin.py) - the implementation this fork deploys
+- [Checkbook plugin](../plugins/alaska_checkbook/plugin.py) - the implementation this fork deploys
 - [CKAN Plugin](https://github.com/CityOfBoston/OpenContext/tree/main/plugins/ckan/plugin.py) - a generic upstream example
 - [Core interfaces](https://github.com/codeforanchorage/opencontext-core) - `core/interfaces.py` in the `opencontext-core` package
 
 ## Getting Help
 
 - [FAQ](FAQ.md)
-- [GitHub Issues](https://github.com/codeforanchorage/anchorage-checkbook-mcp/issues)
+- [GitHub Issues](https://github.com/codeforanchorage/alaska-checkbook-mcp/issues)
 - [Architecture Guide](ARCHITECTURE.md)

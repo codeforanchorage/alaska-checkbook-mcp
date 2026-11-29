@@ -1,4 +1,4 @@
-# OpenContext — Anchorage Open Checkbook fork
+# OpenContext — Checkbook Alaska fork
 
 <p align="center">
   <img src="docs/opencontext_logo.png" alt="OpenContext Logo" width="400">
@@ -9,73 +9,121 @@
 [![MCP Compatible](https://img.shields.io/badge/MCP-Compatible-green.svg)](https://modelcontextprotocol.io/)
 
 This fork of [OpenContext](https://github.com/thealphacubicle/OpenContext)
-deploys the **Anchorage Open Checkbook MCP** (`anchorage_checkbook`
-plugin) — read-only tools over the Municipality of Anchorage's
-unaudited expenditure, payroll, procurement, and revenue tables, with
-the dataset's traps (duplicate double-loads, snapshot dates, net
-amounts, unnormalized vendor names) encoded in tool behavior. See
-[docs/CHECKBOOK.md](docs/CHECKBOOK.md) and
-[METHODOLOGY.md](METHODOLOGY.md) — this server's totals deliberately
-differ from the public MOA dashboard (duplicates are filtered by
-default).
+deploys the **Checkbook Alaska MCP** (`alaska_checkbook` plugin): read-only
+tools over the State of Alaska Division of Finance payment checkbook
+([checkbook.alaska.gov](https://checkbook.alaska.gov)). It is the state-level
+sibling of the Anchorage Municipal Checkbook server, with the same tool names
+and output style.
+
+It differs from its sibling in one way that shapes everything else: it answers
+from a **snapshot** it builds itself, not by calling the portal for each
+question. The portal publishes only the current state fiscal year and empties
+its dataset every July, so the snapshot is also the archive.
+
+The data's traps are encoded in tool behaviour: a fiscal year that is not held
+answers "not published here" instead of zero, the partial current year is
+labelled as partial, pooled confidential payments are flagged where they would
+otherwise read as a vendor, and vendor spellings are listed separately. See
+[docs/CHECKBOOK.md](docs/CHECKBOOK.md) for the tools and the data, and
+[SOURCE_NOTES.md](SOURCE_NOTES.md) for what was measured about the source.
 
 ---
 
 ## Quick Start
 
-```bash
-# 1. Configure (this fork ships its config ready to go)
-cp config-anchorage-checkbook.yaml config.yaml
+All commands are PowerShell, run from the repo root.
 
-# 2. Test locally
-pip install -r requirements-dev.txt   # the MCP core, test tools, local server
-python scripts/local_server.py         # http://localhost:8000/mcp
+```powershell
+# 1. Install (uv preferred)
+uv sync --extra dev                    # or: pip install -r requirements-dev.txt
 
-# 3. Deploy (needs your own AWS backend: see docs/DEPLOYMENT.md)
-./scripts/deploy.sh --environment staging
+# 2. Configure (this fork ships its config ready to go)
+Copy-Item config-alaska-checkbook.yaml config.yaml
+
+# 3. Build the snapshot (about four requests to the State's open data portal)
+uv run python scripts/build_snapshot.py
+
+# 4. Run locally
+uv run python scripts/local_server.py  # http://localhost:8000/mcp
+
+# 5. Check it end to end, in a second terminal
+uv run python scripts/smoke_prod.py http://localhost:8000/mcp
+
+# 6. Deploy (Git Bash; needs your own AWS backend: see docs/DEPLOYMENT.md)
+bash scripts/deploy.sh --environment staging
 ```
 
-Connect via **Claude Connectors** (same steps on both Claude.ai and Claude Desktop):
+Connect via **Claude Connectors** (same steps on Claude.ai and Claude Desktop):
 
 1. Go to **Settings** → **Connectors** (or **Customize** → **Connectors** on claude.ai)
 2. Click **Add custom connector**
-3. Enter a name (e.g. "Anchorage Open Checkbook") and your API Gateway URL
+3. Enter a name (e.g. "Checkbook Alaska") and the server URL
 
-Get the URL: `cd terraform/aws && terraform output -raw api_gateway_url`
-
-See [Getting Started](docs/GETTING_STARTED.md) for full setup.
+The public deployment is `https://alaska-checkbook.codeforanchorage.org/mcp`.
 
 ---
 
-## Documentation
+## Refreshing the data
 
+The portal is updated monthly. To pick up a new month:
 
-| Doc                                        | Description                                     |
-| ------------------------------------------ | ----------------------------------------------- |
-| [Getting Started](docs/GETTING_STARTED.md) | Setup and usage                                 |
-| [Architecture](docs/ARCHITECTURE.md)       | System design and plugins                       |
-| [Deployment](docs/DEPLOYMENT.md)           | AWS, Terraform, monitoring                      |
-| [Testing](docs/TESTING.md)                 | Local testing (Terminal, Claude, MCP Inspector) |
-| [Anchorage Checkbook](docs/CHECKBOOK.md)   | Open Checkbook MCP server (**this fork's plugin**) |
-| [Methodology](METHODOLOGY.md)              | The dedup-by-default decision and why totals differ from the MOA dashboard |
+```powershell
+uv run python scripts/build_snapshot.py     # replaces the current fiscal year only
+uv run pytest tests/test_instructions.py    # fails if the instructions' dates are now stale
+# update the dated facts in config-alaska-checkbook.yaml, then:
+Copy-Item config-alaska-checkbook.yaml config.yaml
+bash scripts/deploy.sh --environment prod
+```
 
+The build fails, and changes nothing, unless the rows loaded equal the
+portal's row count and the net totals agree to the cent.
+
+**Back up `data/raw/`.** Each build saves the raw pull there as a gzipped CSV.
+`data/` is not in git. Once a fiscal year closes and July comes, the portal no
+longer serves it, and that file (and the snapshot) are the only copies. A year
+can be reloaded from its file with
+`uv run python scripts/build_snapshot.py --from-csv data\raw\<file>.csv.gz`.
+
+`data_status` reports, from one live request to the portal, whether the
+deployed snapshot is behind.
 
 ---
 
 ## Try it
 
-The public deployment is at `https://checkbook.codeforanchorage.org/mcp`.
-Add it as a custom connector and ask questions like:
+- *"What did each state department pay out so far this fiscal year?"*
+- *"How much has the State paid the Municipality of Anchorage, across every spelling?"*
+- *"Who are the largest payees of the Department of Transportation?"*
+- *"Show payments over $1M from the Disaster Relief Fund."*
 
-- *"What did the Municipality of Anchorage spend by department in FY2025?"*
-- *"How much has MOA paid Chugach Electric, across every spelling of the name?"*
-- *"Show me procurement over $1M in FY2024."*
+Every answer carries its qualifications: figures are net of refunds, the
+current fiscal year is partial, this is not total state spending (no payroll,
+no Permanent Fund Dividends, no state corporations), and a year that is not
+held is reported as not published rather than as zero.
 
-Every answer comes back with its qualifications attached — figures are net
-of offsetting entries, duplicate ETL rows are filtered by default, and
-known data gaps are flagged rather than reported as zero. See
-[Methodology](METHODOLOGY.md) for why these totals deliberately differ from
-the public MOA dashboard.
+---
+
+## Documentation
+
+| Doc | Description |
+| --- | --- |
+| [Checkbook Alaska](docs/CHECKBOOK.md) | The tools, the fields, the snapshot and the data's limits (**this fork's plugin**) |
+| [Source notes](SOURCE_NOTES.md) | What was measured about the portal and its dataset |
+| [Getting Started](docs/GETTING_STARTED.md) | Setup and usage |
+| [Architecture](docs/ARCHITECTURE.md) | System design |
+| [Deployment](docs/DEPLOYMENT.md) | AWS, Terraform, monitoring |
+| [Testing](docs/TESTING.md) | Local testing |
+| [Security](docs/SECURITY.md) | Threat model and controls |
+
+---
+
+## Privacy
+
+Vendor names in the State's data include private individuals (travel
+reimbursements, small payments). This server loads the payment rows only. It
+does not load the State's separate vendor dataset (street addresses and phone
+numbers) or the `alias_dba` column, which sometimes holds an address line;
+neither is requested from the portal.
 
 ---
 
@@ -83,7 +131,7 @@ the public MOA dashboard.
 
 Pre-commit hooks (optional):
 
-```bash
+```powershell
 pip install pre-commit
 pre-commit install
 ```
@@ -96,4 +144,4 @@ Hooks: Ruff, yamllint, gofmt. Run manually: `pre-commit run --all-files`.
 
 MIT — see [LICENSE](LICENSE).
 
-**OpenContext framework author:** Srihari Raman, City of Boston Department of Innovation and Technology. This fork is maintained by Code for Anchorage.
+**OpenContext framework author:** Srihari Raman, City of Boston Department of Innovation and Technology. This fork is maintained by Code for Anchorage. The data is published by the State of Alaska Division of Finance; this project is not affiliated with or endorsed by the State.

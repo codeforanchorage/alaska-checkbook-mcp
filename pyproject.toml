@@ -1,7 +1,7 @@
 [project]
 name = "opencontext"
 version = "1.0.0"
-description = "Anchorage Open Checkbook MCP server, built on the OpenContext framework"
+description = "Checkbook Alaska MCP server (State of Alaska payments), built on the OpenContext framework"
 authors = [
     {name = "Code for Anchorage"}
 ]
@@ -41,9 +41,9 @@ dev = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/codeforanchorage/anchorage-checkbook-mcp"
-Documentation = "https://github.com/codeforanchorage/anchorage-checkbook-mcp/blob/main/docs/CHECKBOOK.md"
-Repository = "https://github.com/codeforanchorage/anchorage-checkbook-mcp"
+Homepage = "https://github.com/codeforanchorage/alaska-checkbook-mcp"
+Documentation = "https://github.com/codeforanchorage/alaska-checkbook-mcp/blob/main/docs/CHECKBOOK.md"
+Repository = "https://github.com/codeforanchorage/alaska-checkbook-mcp"
 Upstream = "https://github.com/thealphacubicle/OpenContext"
 
 [build-system]

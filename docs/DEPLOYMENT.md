@@ -15,23 +15,23 @@ How this server is deployed to AWS Lambda behind API Gateway. See
 
 ## Deploying
 
-`./scripts/deploy.sh` is the only supported path. It validates the config,
+`bash scripts/deploy.sh` is the only supported path. It validates the config,
 builds the package from `uv.lock`, selects the Terraform workspace and
 tfvars file for the environment, shows the plan, and applies only after
 you confirm (`--yes` skips the prompt).
 
 ```bash
-cp config-anchorage-checkbook.yaml config.yaml   # once; the two must stay identical
-./scripts/deploy.sh --environment staging
+Copy-Item config-alaska-checkbook.yaml config.yaml   # once; the two must stay identical
+bash scripts/deploy.sh --environment staging
 python scripts/smoke_prod.py <staging-url>
 
-./scripts/deploy.sh --environment prod
+bash scripts/deploy.sh --environment prod
 python scripts/smoke_prod.py                     # no argument = prod
 ```
 
 `--environment` is required. Three rules the script enforces:
 
-- **`config.yaml` must equal `config-anchorage-checkbook.yaml`.** The
+- **`config.yaml` must equal `config-alaska-checkbook.yaml`.** The
   shipped file is gitignored, so the script compares the two and stops if
   they differ.
 - **The working tree must be a commit.** Commit first, then deploy;
@@ -59,7 +59,7 @@ deploying elsewhere has to replace four things before the first deploy:
 
 | What | Where | Why it will not work as shipped |
 |---|---|---|
-| State backend | `terraform/aws/backend.tf` | Points at a private S3 bucket shared by the Anchorage MCP servers. Create your own bucket (see [terraform/bootstrap](../terraform/bootstrap/README.md)) and write your own `backend.tf`. |
+| State backend | `terraform/aws/backend.tf` | Points at this deployment's own private S3 bucket. Create your own bucket (see [terraform/bootstrap](../terraform/bootstrap/README.md)) and write your own `backend.tf`. |
 | WAF | `use_shared_waf` in both tfvars files | `true` reads a web ACL ARN from an SSM parameter that another repository creates. Set it to `false` to get a dedicated ACL. |
 | Access logging | `terraform/aws/api_gateway.tf` | Stage access logs need the account-level API Gateway CloudWatch role, which is created outside this repo. |
 | Names and addresses | `terraform/aws/*.tfvars` | `lambda_name`, `custom_domain` and `alarm_sns_topic_name` are this deployment's own. |
@@ -74,7 +74,7 @@ Function URL and no API key on this route.
 
 ```bash
 cd terraform/aws
-terraform workspace select anchorage-checkbook-staging   # or -prod
+terraform workspace select alaska-checkbook-staging   # or -prod
 terraform output -raw api_gateway_url                    # includes /mcp
 ```
 
@@ -95,7 +95,7 @@ apply to the public route.
 `config.yaml` ships **inside** the Lambda package and is read at runtime;
 it is not passed through the `OPENCONTEXT_CONFIG` environment variable,
 which AWS caps at 4 KB. To change it: edit
-`config-anchorage-checkbook.yaml`, copy it to `config.yaml`, commit, and
+`config-alaska-checkbook.yaml`, copy it to `config.yaml`, commit, and
 deploy.
 
 Two sizing values are read from `config.yaml` in preference to the tfvars,
@@ -115,7 +115,7 @@ sit under the one above it:
 |---|---|---|
 | API Gateway integration | 29s | hard REST limit, not adjustable |
 | Lambda (`lambda_timeout`) | 28s | self-terminates before the gateway gives up |
-| Plugin (`plugins.anchorage_checkbook.timeout`) | 20s | budget for a whole tool call, so a hung upstream returns a readable error |
+| Plugin (`timeout` + `live_check_timeout`) | 10s + 6s | a whole tool call's local queries share one budget; `data_status` adds its one request to the portal |
 
 `aws.lambda_name` in `config.yaml` does **not** choose the function or the
 environment; the tfvars file selected by `--environment` does.
@@ -123,7 +123,7 @@ environment; the tfvars file selected by `--environment` does.
 ## Monitoring
 
 - **Lambda logs:** `/aws/lambda/<function-name>`, 14-day retention.
-  `aws logs tail /aws/lambda/anchorage-checkbook-mcp-prod --follow`
+  `aws logs tail /aws/lambda/alaska-checkbook-mcp-prod --follow`
 - **API Gateway access logs:** 30-day retention.
 - **CloudWatch alarms** are created only when `alarm_sns_topic_name` (or
   `alarm_sns_topic_arn`) is set, which it is for prod and not for staging.
@@ -133,9 +133,12 @@ environment; the tfvars file selected by `--environment` does.
 | Issue | What to check |
 |---|---|
 | "Multiple Plugins Enabled" | Enable exactly one plugin in `config.yaml`. |
-| Script stops on the config comparison | `cp config-anchorage-checkbook.yaml config.yaml` |
+| Script stops on the config comparison | `Copy-Item config-alaska-checkbook.yaml config.yaml` |
 | Script refuses a dirty tree | Commit, then deploy. |
-| A tool call reports the upstream did not answer in time | The MOA service is slow or down; the 20s budget is working as intended. Retry. Do not raise `lambda_timeout`. |
+| Script stops with "snapshot not found" | `python scripts/build_snapshot.py`, then deploy. The snapshot is gitignored and is packaged from `data/`. |
+| Every tool call fails right after a deploy | The plugin refuses to start without its snapshot. Check that `data/alaska_checkbook.sqlite` is in the deployed zip. |
+| `data_status` says the snapshot is behind the portal | The State has published a new month. Rebuild the snapshot, update the dated facts in the config's `instructions`, and redeploy. |
+| `data_status` says the live check is unavailable | The State's portal did not answer within 6s. Every other tool is unaffected: they read the snapshot. |
 | HTTP 500 | CloudWatch logs for the function. |
 | HTTP 403 from a browser client | The `Origin` is not on the allowlist. See [Security](SECURITY.md). |
 
@@ -147,6 +150,6 @@ before confirming:
 
 ```bash
 cd terraform/aws
-terraform workspace select anchorage-checkbook-staging
+terraform workspace select alaska-checkbook-staging
 terraform destroy -var-file=staging.tfvars
 ```

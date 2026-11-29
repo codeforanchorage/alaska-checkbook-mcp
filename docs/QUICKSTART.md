@@ -1,6 +1,6 @@
 # Quick Start Guide
 
-Get the Anchorage Open Checkbook MCP server running in 5 minutes.
+Get the Checkbook Alaska MCP server running in 5 minutes.
 
 ## Prerequisites
 
@@ -12,8 +12,8 @@ Get the Anchorage Open Checkbook MCP server running in 5 minutes.
 ## Step 1: Clone
 
 ```bash
-git clone https://github.com/codeforanchorage/anchorage-checkbook-mcp.git
-cd anchorage-checkbook-mcp
+git clone https://github.com/codeforanchorage/alaska-checkbook-mcp.git
+cd alaska-checkbook-mcp
 ```
 
 ## Step 2: Configure
@@ -21,11 +21,15 @@ cd anchorage-checkbook-mcp
 This fork ships its config ready to go — copy it into place:
 
 ```bash
-cp config-anchorage-checkbook.yaml config.yaml
+Copy-Item config-alaska-checkbook.yaml config.yaml
 ```
 
-That enables `anchorage_checkbook`, pointed at the Municipality of
-Anchorage's public Open Checkbook Feature Service. Nothing else to edit.
+That enables `alaska_checkbook`. Then build the data snapshot the server
+answers from (about four requests to the State's open data portal):
+
+```bash
+python scripts/build_snapshot.py
+```
 
 **Important:** exactly ONE plugin may be enabled. The deploy script rejects
 zero or multiple — one fork = one MCP server.
@@ -35,12 +39,12 @@ zero or multiple — one fork = one MCP server.
 Run the deployment script:
 
 ```bash
-./scripts/deploy.sh --environment staging     # or: -e prod
+bash scripts/deploy.sh --environment staging     # or: -e prod
 ```
 
 `--environment` is required: it selects both the tfvars file and the
-Terraform workspace (`anchorage-checkbook-staging` /
-`anchorage-checkbook-prod`), which share a state bucket with other MCP
+Terraform workspace (`alaska-checkbook-staging` /
+`alaska-checkbook-prod`), which share a state bucket with other MCP
 servers. Deploy to staging first.
 
 The script will:
@@ -66,13 +70,13 @@ Connect using **Claude Connectors** (same steps on both Claude.ai and Claude Des
 
 1. Go to **Settings** → **Connectors** (or **Customize** → **Connectors** on claude.ai)
 2. Click **Add custom connector**
-3. Enter a name (e.g. "Anchorage Open Checkbook") and your API Gateway URL
+3. Enter a name (e.g. "Checkbook Alaska") and your API Gateway URL
 
 Get the URL from the deploy output, or run:
 
 ```bash
 cd terraform/aws
-terraform workspace select anchorage-checkbook-staging   # or -prod
+terraform workspace select alaska-checkbook-staging   # or -prod
 terraform output -raw api_gateway_url
 ```
 
@@ -82,7 +86,7 @@ terraform output -raw api_gateway_url
 
 ```bash
 # Start local server (routes through the same handler production uses)
-python3 scripts/local_server.py
+python scripts/local_server.py
 
 # In another terminal, test with curl. Note the /mcp path -- the root
 # path is not served.
@@ -106,11 +110,11 @@ python scripts/smoke_prod.py http://localhost:8000/mcp
 Enable your connector in the chat (click "+" → Connectors → toggle on), then ask:
 
 ```
-What did the Municipality of Anchorage spend by department in FY2025?
+What has each state department paid out so far this fiscal year?
 ```
 
-Claude will call `spending_stats` and report net figures, with the
-duplicate-filter state and any known data gaps attached to the answer.
+Claude will call `spending_stats` and report net figures, noting that the
+current fiscal year is partial and what the data leaves out.
 
 ## Troubleshooting
 
@@ -130,10 +134,10 @@ duplicate-filter state and any known data gaps attached to the answer.
 
 - Read [Architecture Guide](ARCHITECTURE.md)
 - Create [Custom Plugin](CUSTOM_PLUGINS.md)
-- See [`config-anchorage-checkbook.yaml`](../config-anchorage-checkbook.yaml) for the configuration this fork deploys
+- See [`config-alaska-checkbook.yaml`](../config-alaska-checkbook.yaml) for the configuration this fork deploys
 
 ## Getting Help
 
 - [FAQ](FAQ.md)
-- [GitHub Issues](https://github.com/codeforanchorage/anchorage-checkbook-mcp/issues)
+- [GitHub Issues](https://github.com/codeforanchorage/alaska-checkbook-mcp/issues)
 - [Documentation](.)

@@ -2,9 +2,9 @@
 
 This fork ships one plugin.
 
-## `anchorage_checkbook`
+## `alaska_checkbook`
 
-Read-only tools over the Municipality of Anchorage Open Checkbook: unaudited
+Read-only tools over Checkbook Alaska, the State of Alaska's unaudited
 non-payroll and payroll expenditures, a payroll cost rollup, procurement, and
 revenue. The tools, the tables and the dataset's traps are documented in
 [CHECKBOOK.md](CHECKBOOK.md).
@@ -13,20 +13,22 @@ revenue. The tools, the tables and the dataset's traps are documented in
 
 ```yaml
 plugins:
-  anchorage_checkbook:
+  alaska_checkbook:
     enabled: true
-    service_url: "https://services2.arcgis.com/Ce3DhLRthdwbHlfF/arcgis/rest/services/MOA_OpenCheckbook_Hosted/FeatureServer"
-    city_name: "Municipality of Anchorage"
-    timeout: 20   # must stay below aws.lambda_timeout (28)
+    snapshot_path: "data/alaska_checkbook.sqlite"
+    timeout: 10
+    live_check_timeout: 6
+    aggregate_vendors:
+      - "Miscellaneous Benefits"
 ```
 
-[`config-anchorage-checkbook.yaml`](../config-anchorage-checkbook.yaml) is the
+[`config-alaska-checkbook.yaml`](../config-alaska-checkbook.yaml) is the
 complete configuration this fork deploys.
 
 ### Tools
 
 Tool names carry the plugin prefix on the wire, for example
-`anchorage_checkbook__spending_stats`.
+`alaska_checkbook__spending_stats`.
 
 - `list_tables()`
 - `get_table_schema(table)`

@@ -19,21 +19,23 @@ Test the server locally before deploying.
 This fork ships its config ready to go — copy it into place:
 
 ```bash
-cp config-anchorage-checkbook.yaml config.yaml
+Copy-Item config-alaska-checkbook.yaml config.yaml
 ```
 
 That enables the one plugin this fork deploys:
 
 ```yaml
 plugins:
-  anchorage_checkbook:
+  alaska_checkbook:
     enabled: true
-    service_url: "https://services2.arcgis.com/Ce3DhLRthdwbHlfF/arcgis/rest/services/MOA_OpenCheckbook_Hosted/FeatureServer"
-    city_name: "Municipality of Anchorage"
-    timeout: 20
+    snapshot_path: "data/alaska_checkbook.sqlite"
+    timeout: 10
+    live_check_timeout: 6
+    aggregate_vendors:
+      - "Miscellaneous Benefits"
 ```
 
-`config.yaml` is gitignored; `config-anchorage-checkbook.yaml` is the tracked source of truth, and the two must stay identical (a test enforces it).
+`config.yaml` is gitignored; `config-alaska-checkbook.yaml` is the tracked source of truth, and the two must stay identical (a test enforces it).
 
 Each deployment connects to one data source — enabling a second plugin is a hard error. To serve another source, fork again. See [Architecture](ARCHITECTURE.md) for details.
 
@@ -70,15 +72,15 @@ You can also test with Claude by asking it to search your data, or use [Testing]
 
 ### 1. Fork & Configure
 
-1. Fork [this repository](https://github.com/codeforanchorage/anchorage-checkbook-mcp)
+1. Fork [this repository](https://github.com/codeforanchorage/alaska-checkbook-mcp)
 2. Clone your fork
-3. Create config: `cp config-anchorage-checkbook.yaml config.yaml`
+3. Create config: `Copy-Item config-alaska-checkbook.yaml config.yaml`
 4. Keep **exactly one** plugin enabled, and keep the two config files byte-identical
 
 ### 2. Deploy to AWS
 
 ```bash
-./scripts/deploy.sh --environment staging
+bash scripts/deploy.sh --environment staging
 ```
 
 The script validates the config, builds the package from `uv.lock`, shows the Terraform plan and applies it after you confirm. It refuses uncommitted changes, so commit first. It prints the **API Gateway URL**, the one public endpoint (rate limited, no API key).
@@ -91,13 +93,13 @@ Connect using **Claude Connectors** (same steps on both Claude.ai and Claude Des
 
 1. Go to **Settings** → **Connectors** (or **Customize** → **Connectors** on claude.ai)
 2. Click **Add custom connector**
-3. Enter a name (e.g. "Anchorage Open Checkbook") and your API Gateway URL
+3. Enter a name (e.g. "Checkbook Alaska") and your API Gateway URL
 
 Get the URL:
 
 ```bash
 cd terraform/aws
-terraform workspace select anchorage-checkbook-staging   # or -prod
+terraform workspace select alaska-checkbook-staging   # or -prod
 terraform output -raw api_gateway_url
 ```
 
@@ -105,7 +107,7 @@ The output already includes `/mcp`.
 
 ### 4. Updating
 
-To update config or code: edit `config-anchorage-checkbook.yaml` (and copy it to `config.yaml`) or your code, commit, then run `./scripts/deploy.sh --environment <staging|prod>` again.
+To update config or code: edit `config-alaska-checkbook.yaml` (and copy it to `config.yaml`) or your code, commit, then run `bash scripts/deploy.sh --environment <staging|prod>` again.
 
 ---
 
@@ -131,4 +133,4 @@ To update config or code: edit `config-anchorage-checkbook.yaml` (and copy it to
 
 ## Support
 
-[GitHub Issues](https://github.com/codeforanchorage/anchorage-checkbook-mcp/issues)
+[GitHub Issues](https://github.com/codeforanchorage/alaska-checkbook-mcp/issues)
