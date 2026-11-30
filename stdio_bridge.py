@@ -83,15 +83,17 @@ def main():
             _emit(response)
 
         except urllib.error.HTTPError as e:
-            if is_notification:
-                continue
-            # The server answers protocol errors (an unsupported version, a
-            # refused Origin) with a JSON-RPC error body on a 4xx. Pass that
-            # through so the client sees the reason, not just the status.
-            try:
-                payload = json.loads(e.read().decode("utf-8"))
-            except Exception:
-                payload = None
+            # The error holds the open response; close it either way.
+            with e:
+                if is_notification:
+                    continue
+                # The server answers protocol errors (an unsupported version, a
+                # refused Origin) with a JSON-RPC error body on a 4xx. Pass that
+                # through so the client sees the reason, not just the status.
+                try:
+                    payload = json.loads(e.read().decode("utf-8"))
+                except Exception:
+                    payload = None
             if isinstance(payload, dict) and isinstance(payload.get("error"), dict):
                 payload.setdefault("jsonrpc", "2.0")
                 payload["id"] = request_id

@@ -69,7 +69,8 @@ def raw(body, headers=None, method="POST"):
             payload = r.read().decode()
             status = r.status
     except urllib.error.HTTPError as e:
-        payload = e.read().decode()
+        with e:
+            payload = e.read().decode()
         status = e.code
     time.sleep(0.4)  # pace under 5 rps
     try:

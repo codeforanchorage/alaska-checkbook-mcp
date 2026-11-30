@@ -277,9 +277,11 @@ class AlaskaCheckbookPlugin(MCPPlugin):
             self.conn.set_progress_handler(self._check_deadline, 20000)
         except sqlite3.Error as e:
             logger.error(f"Snapshot at {path} is unreadable: {e}")
+            await self.shutdown()
             return False
         if not self.meta["years"]:
             logger.error(f"Snapshot at {path} holds no fiscal years.")
+            await self.shutdown()
             return False
         self._aggregates = {
             name.strip().lower() for name in self.plugin_config.aggregate_vendors

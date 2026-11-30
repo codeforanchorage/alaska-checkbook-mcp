@@ -139,13 +139,16 @@ def build_rows(specs):
 
 def build_db(path, specs=None, **kwargs):
     conn = snapshot.connect_rw(path)
-    snapshot.load_rows(
-        conn,
-        build_rows(specs if specs is not None else FY2026_ROWS + FY2027_ROWS),
-        pulled_at="2026-11-29T17:00:00Z",
-        **kwargs,
-    )
-    conn.close()
+    try:
+        snapshot.load_rows(
+            conn,
+            build_rows(specs if specs is not None else FY2026_ROWS + FY2027_ROWS),
+            pulled_at="2026-11-29T17:00:00Z",
+            **kwargs,
+        )
+    finally:
+        # The refusal tests expect load_rows to raise.
+        conn.close()
     return path
 
 

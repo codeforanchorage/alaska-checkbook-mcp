@@ -234,6 +234,7 @@ def _get(url: str, timeout: float = 120.0, attempts: int = 4) -> Tuple[bytes, An
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 return response.read(), response.headers
         except urllib.error.HTTPError as exc:
+            exc.close()  # it holds the open response
             if exc.code != 429 and exc.code < 500:
                 raise SnapshotError(f"HTTP {exc.code} from {url}") from exc
             last = exc

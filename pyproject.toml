@@ -59,6 +59,11 @@ asyncio_mode = "auto"
 # a bare `pytest` (as CI runs it) does not put the root on sys.path.
 pythonpath = ["."]
 asyncio_default_fixture_loop_scope = "function"
+# An unclosed connection or response fails the test that leaked it.
+filterwarnings = [
+    "error::ResourceWarning",
+    "error::pytest.PytestUnraisableExceptionWarning",
+]
 
 [tool.coverage.run]
 # Exclude hard-to-test modules from coverage (formatters, integration-heavy plugin code)

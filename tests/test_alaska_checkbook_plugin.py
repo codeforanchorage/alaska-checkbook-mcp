@@ -501,9 +501,12 @@ class TestLimits:
             {"enabled": True, "snapshot_path": str(path)}
         )
         assert asyncio.run(instance.initialize())
-        result = asyncio.run(
-            instance.execute_tool("get_line_items", {"fields": "*", "limit": 200})
-        )
+        try:
+            result = asyncio.run(
+                instance.execute_tool("get_line_items", {"fields": "*", "limit": 200})
+            )
+        finally:
+            asyncio.run(instance.shutdown())
         text = text_of(result)
         assert len(text) <= instance.MAX_RESPONSE_CHARS
         assert "TRUNCATED" in codes(result)
@@ -516,7 +519,6 @@ class TestLimits:
         assert size <= instance.MAX_RESPONSE_CHARS
         for caveat in result.structured_content["caveats"]:
             assert caveat["message"] in text
-        asyncio.run(instance.shutdown())
 
     def test_a_row_too_big_for_the_cap_still_says_truncated(self, call, plugin):
         plugin.MAX_RESPONSE_CHARS = 500

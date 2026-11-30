@@ -80,11 +80,14 @@ resource "aws_cloudwatch_metric_alarm" "lambda_duration_near_timeout" {
   extended_statistic = "p95"
   period             = 300
   evaluation_periods = 2
-  # 90% of the plugin's time budget (18s of 20s). A tool call is cut off at
-  # that budget and returns a readable error, so durations stop at about 20s:
-  # a threshold tied to the Lambda timeout (22.4s) sat in a range a slow
-  # upstream never reaches, and could only fire once calls were being killed.
-  # This one fires when most calls are running into the budget.
+  # 90% of the plugin's query budget (`timeout` in config.yaml: 9s of 10s).
+  # A local query is cut off at that budget and returns a readable error, so
+  # durations stop at about 10s: a threshold tied to the Lambda timeout (28s)
+  # sits in a range a slow query never reaches, and could only fire once
+  # calls were being killed. This one fires when most calls are running into
+  # the budget. data_status's portal check (live_check_timeout, 10s more) is
+  # not included: it runs at most once per six hours per warm container, too
+  # rarely to move a p95.
   threshold           = local.plugin_timeout * 1000 * 0.9
   comparison_operator = "GreaterThanOrEqualToThreshold"
   treat_missing_data  = "notBreaching"
