@@ -106,7 +106,7 @@ Each is enforced by a test in `tests/test_alaska_checkbook_plugin.py`; change th
 |---|---|---|
 | API Gateway integration | 29s | hard REST limit |
 | Lambda (`lambda_timeout`) | 28s | self-terminates before the gateway gives up |
-| Plugin (`timeout` + `live_check_timeout`) | 10s + 6s | local queries share one budget, enforced by a SQLite progress handler; `data_status` adds its one request to the portal |
+| Plugin (`timeout` + `live_check_timeout`) | 10s + 10s | local queries share one budget, enforced by a SQLite progress handler; `data_status` adds its one request to the portal |
 
 **How long the plugin object lives.** The Lambda adapter keeps the plugin and its SQLite connection for the life of a warm container. The snapshot file cannot change under a running container (it is part of the package), so nothing needs refreshing. The one cache with a lifetime is the live comparison in `data_status` (`_LIVE_CHECK`, module level: six hours, or one minute after a failed check).
 

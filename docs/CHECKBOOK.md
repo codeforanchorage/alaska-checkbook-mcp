@@ -135,7 +135,7 @@ plugins:
     enabled: true
     snapshot_path: "data/alaska_checkbook.sqlite"
     timeout: 10              # whole tool call, seconds
-    live_check_timeout: 6    # data_status's one request to the portal
+    live_check_timeout: 10    # data_status's one request to the portal
     aggregate_vendors:
       - "Miscellaneous Benefits"
 ```

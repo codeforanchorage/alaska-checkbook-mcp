@@ -92,7 +92,8 @@ plugins:
     # timeout + live_check_timeout MUST stay below lambda_timeout (28s).
     timeout: 10
     # data_status makes the server's only outbound request, to the portal.
-    live_check_timeout: 6
+    # The portal takes 3.5 to 7.5 s to answer; a success is cached six hours.
+    live_check_timeout: 10
     # Vendor names that are pooled confidential payments, not payees.
     aggregate_vendors:
       - "Miscellaneous Benefits"
