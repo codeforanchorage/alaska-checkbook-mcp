@@ -266,7 +266,7 @@ def plugin(db_path):
     async def no_network():
         raise RuntimeError("tests must stub the live check")
 
-    instance._fetch_upstream_totals = no_network
+    instance._fetch_portal_state = no_network
     yield instance
     asyncio.run(instance.shutdown())
 

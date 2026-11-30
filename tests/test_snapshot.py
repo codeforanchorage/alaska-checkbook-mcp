@@ -254,3 +254,61 @@ class TestRevenue:
             )
         assert path.stat().st_size == size
         assert not path.with_suffix(".building").exists()
+
+
+class TestMetadata:
+    def test_parse_reads_stamp_rows_and_latest_date(self):
+        doc = {
+            "rowsUpdatedAt": 1794252990,
+            "columns": [
+                {
+                    "fieldName": "fy",
+                    "cachedContents": {"non_null": "85590", "null": "3"},
+                },
+                {
+                    "fieldName": "transaction_date",
+                    "cachedContents": {
+                        "non_null": "85593",
+                        "null": "0",
+                        "largest": "2026-10-28T00:00:00.000",
+                    },
+                },
+            ],
+        }
+        assert snapshot.parse_metadata(doc, "transaction_date") == {
+            "rows_updated_at": "2026-11-09T19:36:30Z",
+            "rows": 85593,
+            "max_date": "2026-10-28",
+        }
+
+    def test_parse_tolerates_missing_summaries(self):
+        assert snapshot.parse_metadata({}, "transaction_date") == {
+            "rows_updated_at": None,
+            "rows": None,
+            "max_date": None,
+        }
+
+    def test_the_build_records_the_stamp(self, tmp_path):
+        path = tmp_path / "s.sqlite"
+        snapshot.build(
+            path,
+            build_rows(FY2027_ROWS),
+            upstream={
+                "count": len(FY2027_ROWS),
+                "total_cents": FY2027_CENTS,
+                "rows_updated_at": "2026-11-09T19:36:30Z",
+            },
+            revenue_rows=FY2027_REVENUE,
+            revenue_upstream={
+                "count": len(FY2027_REVENUE),
+                "total_cents": 122067500,
+                "rows_updated_at": "2026-11-09T19:39:26Z",
+            },
+        )
+        conn = snapshot.connect_ro(path)
+        try:
+            info = snapshot.read_meta(conn)["info"]
+        finally:
+            conn.close()
+        assert info["upstream_rows_updated_at"] == "2026-11-09T19:36:30Z"
+        assert info["revenue_rows_updated_at"] == "2026-11-09T19:39:26Z"

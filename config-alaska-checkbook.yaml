@@ -102,9 +102,10 @@ plugins:
     # queries; the budget only stops a pathological query_checkbook WHERE.
     # timeout + live_check_timeout MUST stay below lambda_timeout (28s).
     timeout: 10
-    # data_status makes the server's only outbound request, to the portal.
-    # The portal takes 3.5 to 7.5 s to answer; a success is cached six hours.
-    live_check_timeout: 10
+    # data_status makes the server's only outbound requests: the metadata of
+    # the two portal datasets, in parallel, about a quarter of a second each.
+    # A success is cached six hours.
+    live_check_timeout: 5
     # Vendor names that are pooled confidential payments, not payees.
     aggregate_vendors:
       - "Miscellaneous Benefits"

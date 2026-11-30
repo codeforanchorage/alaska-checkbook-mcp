@@ -23,6 +23,7 @@ One live request is made, by ``data_status`` only, to compare the
 snapshot with what the portal serves now.
 """
 
+import asyncio
 import difflib
 import json
 import logging
@@ -225,13 +226,15 @@ MONTH_NAMES = (
 # The live comparison is cached at module level so a warm Lambda
 # container asks the portal at most once per lifetime of the cache,
 # however many data_status calls arrive.
-# The portal republishes monthly and takes 3.5 to 4.5 seconds to answer
-# even a bare count, so checking more often buys nothing but billed time.
+# The portal republishes monthly. The check reads each dataset's
+# metadata (about a quarter of a second, the two in parallel), so the
+# cache is about not asking needlessly, not about saving seconds.
 LIVE_CHECK_TTL_S = 6 * 3600.0
 LIVE_CHECK_FAILURE_TTL_S = 60.0
 _LIVE_CHECK: Dict[str, Any] = {}
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_DEPARTMENT_PREFIX = re.compile(r"^\s*department\s+of\s+(the\s+)?", re.IGNORECASE)
 
 
 class _YearNotHeld(Exception):
@@ -983,39 +986,56 @@ class AlaskaCheckbookPlugin(MCPPlugin):
 
     # ── Tools ─────────────────────────────────────────────────────────
 
-    async def _fetch_upstream_totals(self) -> Dict[str, Any]:
-        """The one live request: what the portal serves right now."""
+    async def _fetch_portal_state(self) -> Dict[str, Any]:
+        """The live requests: each dataset's metadata, fetched together.
+
+        About a quarter of a second each. Counting and summing the rows,
+        which this replaced, took five to seven and a half seconds."""
         assert self.plugin_config is not None
-        query = (
-            "select count(*) as n, sum(amount) as total, "
-            "min(transaction_date) as min_date, max(transaction_date) as max_date"
-        )
         async with httpx.AsyncClient(
             timeout=self.plugin_config.live_check_timeout,
             headers={"User-Agent": snapshot.USER_AGENT},
         ) as client:
-            resp = await client.get(
-                f"{snapshot.RESOURCE_URL}.json", params={"$query": query}
+
+            async def metadata(dataset_id: str, date_field: Optional[str]) -> Any:
+                resp = await client.get(snapshot.views_url(dataset_id))
+                resp.raise_for_status()
+                return snapshot.parse_metadata(resp.json(), date_field)
+
+            payments, revenue = await asyncio.gather(
+                metadata(snapshot.DATASET_ID, "transaction_date"),
+                metadata(snapshot.REVENUE_DATASET_ID, None),
             )
-            resp.raise_for_status()
-            record = resp.json()[0]
-        count = int(record.get("n") or 0)
-        return {
-            "count": count,
-            "total_cents": snapshot.to_cents(record["total"]) if count else 0,
-            "min_date": (record.get("min_date") or "")[:10] or None,
-            "max_date": (record.get("max_date") or "")[:10] or None,
-            "last_modified": snapshot.http_date_to_iso(
-                resp.headers.get("Last-Modified")
-            ),
-        }
+        return {"payments": payments, "revenue": revenue}
+
+    @staticmethod
+    def _is_behind(
+        portal: Dict[str, Any],
+        recorded: Optional[str],
+        pulled_at: Optional[str],
+        held_rows: int,
+    ) -> bool:
+        """Whether the portal holds rows this snapshot does not.
+
+        The portal's rowsUpdatedAt is compared with the value recorded at
+        build time. A snapshot built before that was recorded falls back
+        to "reloaded after this snapshot was pulled". A different row
+        count is behind either way."""
+        if portal["rows"] is not None and portal["rows"] != held_rows:
+            return True
+        updated = portal["rows_updated_at"]
+        if not updated:
+            return False
+        if recorded:
+            return updated != recorded
+        return bool(pulled_at) and updated > str(pulled_at)
 
     async def _live_check(self) -> Dict[str, Any]:
         now = time.monotonic()
         if _LIVE_CHECK and now - _LIVE_CHECK["at"] < _LIVE_CHECK["ttl"]:
             return _LIVE_CHECK["result"]
         try:
-            result: Dict[str, Any] = {"ok": True, **await self._fetch_upstream_totals()}
+            result: Dict[str, Any] = {"ok": True, **await self._fetch_portal_state()}
         except Exception as e:
             logger.warning(f"Live check against the portal failed: {e}")
             # A failure is remembered briefly too: an unreachable portal
@@ -1046,39 +1066,73 @@ class AlaskaCheckbookPlugin(MCPPlugin):
         live = await self._live_check()
         live_block: Dict[str, Any] = {"checked": live["ok"]}
         if live["ok"]:
-            held_count = int(info.get("upstream_count") or 0)
-            held_cents = int(info.get("upstream_total_cents") or 0)
-            stale = (live["count"], live["total_cents"]) != (held_count, held_cents)
+            pay, rev = live["payments"], live["revenue"]
+            held_rows = int(info.get("upstream_count") or 0)
+            held_revenue = int(info.get("revenue_upstream_count") or 0)
+            pay_behind = self._is_behind(
+                pay,
+                info.get("upstream_rows_updated_at"),
+                info.get("pulled_at"),
+                held_rows,
+            )
+            rev_behind = bool(self.meta.get("revenue_years")) and self._is_behind(
+                rev,
+                info.get("revenue_rows_updated_at"),
+                info.get("revenue_pulled_at"),
+                held_revenue,
+            )
             new_year = None
-            if live["max_date"]:
-                upstream_fy = snapshot.fiscal_year_of(live["max_date"])
+            if pay["max_date"]:
+                upstream_fy = snapshot.fiscal_year_of(pay["max_date"])
                 if upstream_fy not in self._held_years():
                     new_year = upstream_fy
             live_block.update(
-                rows=live["count"],
-                net_total=live["total_cents"] / 100,
-                first_payment_date=live["min_date"],
-                last_payment_date=live["max_date"],
-                last_modified=live["last_modified"],
                 checked_at=live["checked_at"],
-                snapshot_is_stale=stale,
+                snapshot_is_stale=pay_behind or rev_behind,
+                payments={
+                    "rows": pay["rows"],
+                    "last_payment_date": pay["max_date"],
+                    "rows_updated_at": pay["rows_updated_at"],
+                    "snapshot_is_behind": pay_behind,
+                },
+                revenue={
+                    "rows": rev["rows"],
+                    "rows_updated_at": rev["rows_updated_at"],
+                    "snapshot_is_behind": rev_behind,
+                },
             )
-            if stale:
+
+            def rows_text(n: Optional[int]) -> str:
+                return f"{n:,} rows" if n is not None else "an unknown number of rows"
+
+            details = []
+            if pay_behind:
                 detail = (
-                    f"the portal now serves {live['count']:,} rows, net "
-                    f"{self._money(live['total_cents'])}, through "
-                    f"{live['max_date']}; this snapshot was built from "
-                    f"{held_count:,} rows, net {self._money(held_cents)}, "
-                    f"through {info.get('upstream_max_date')}"
+                    f"the portal's payments were reloaded "
+                    f"{pay['rows_updated_at'] or 'at an unknown time'} and hold "
+                    f"{rows_text(pay['rows'])} through "
+                    f"{pay['max_date'] or 'an unknown date'}; this snapshot "
+                    f"holds {held_rows:,} rows through "
+                    f"{info.get('upstream_max_date')}, pulled {info.get('pulled_at')}"
                 )
                 if new_year:
                     detail += f". The portal has moved on to FY{new_year}, which is not held here yet"
+                details.append(detail)
+            if rev_behind:
+                details.append(
+                    f"the portal's revenue was reloaded "
+                    f"{rev['rows_updated_at'] or 'at an unknown time'} and holds "
+                    f"{rows_text(rev['rows'])}; this snapshot holds "
+                    f"{held_revenue:,} revenue rows, pulled "
+                    f"{info.get('revenue_pulled_at')}"
+                )
+            if details:
                 caveats.append(
                     self._caveat(
                         CAVEAT_SNAPSHOT_STALE,
-                        f"SNAPSHOT IS BEHIND THE PORTAL: {detail}. Answers "
-                        f"from this server omit the newer payments until it "
-                        f"is rebuilt.",
+                        f"SNAPSHOT IS BEHIND THE PORTAL: {'; and '.join(details)}. "
+                        f"Answers from this server omit the newer data until "
+                        f"it is rebuilt.",
                     )
                 )
         else:
@@ -1154,10 +1208,14 @@ class AlaskaCheckbookPlugin(MCPPlugin):
             state = (
                 "BEHIND the portal" if live_block["snapshot_is_stale"] else "current"
             )
+            pay, rev = live_block["payments"], live_block["revenue"]
             body.append(
-                f"Live portal check of the payments ({live['checked_at']}): {live['count']:,} "
-                f"rows, net {self._money(live['total_cents'])}, "
-                f"{live['min_date']} to {live['max_date']}. Snapshot is {state}."
+                f"Live portal check ({live['checked_at']}): payments reloaded "
+                f"{pay['rows_updated_at']}, {pay['rows'] if pay['rows'] is not None else '?'} "
+                f"rows through {pay['last_payment_date']}; revenue reloaded "
+                f"{rev['rows_updated_at']}, "
+                f"{rev['rows'] if rev['rows'] is not None else '?'} rows. "
+                f"Snapshot is {state}."
             )
         else:
             body.append("Live portal check: unavailable.")
@@ -1991,8 +2049,14 @@ class AlaskaCheckbookPlugin(MCPPlugin):
             applied["month"] = month
         for field in REVENUE_TEXT_DIMENSIONS:
             if args.get(field) not in (None, ""):
+                value = str(args[field])
+                if field == "department":
+                    # The revenue data names departments without the
+                    # "Department of" the payments use ("Revenue", not
+                    # "Department of Revenue"); accept either.
+                    value = _DEPARTMENT_PREFIX.sub("", value).strip() or value
                 self._match_dimension(
-                    field, args[field], "revenue", clauses, params, applied, caveats
+                    field, value, "revenue", clauses, params, applied, caveats
                 )
         if args.get("fund") not in (None, ""):
             value = str(args["fund"]).strip()
@@ -2342,8 +2406,9 @@ class AlaskaCheckbookPlugin(MCPPlugin):
                 description=(
                     "START HERE when unsure what this server holds. Lists the "
                     "fiscal years held, with rows, net total and date range "
-                    "for each, the snapshot date, and a live comparison with "
-                    "the portal that says whether the snapshot is behind. "
+                    "for each, the revenue months held, the snapshot date, "
+                    "and a live comparison with the portal that says "
+                    "whether the payments or the revenue are behind. "
                     "Also states what the data leaves out (payroll, Permanent "
                     "Fund Dividends, state corporations). " + scope
                 ),
@@ -2601,7 +2666,10 @@ class AlaskaCheckbookPlugin(MCPPlugin):
                         },
                         "month": common["month"],
                         "department": dim(
-                            "Department the revenue is booked to", "Revenue"
+                            "Department the revenue is booked to, named "
+                            "without 'Department of' (that prefix is also "
+                            "accepted)",
+                            "Revenue",
                         ),
                         "fund_name": dim("Fund name", "General Fund"),
                         "fund": common["fund"],

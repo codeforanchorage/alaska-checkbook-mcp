@@ -16,7 +16,7 @@ plugins:
     enabled: true
     snapshot_path: "data/alaska_checkbook.sqlite"
     timeout: 10
-    live_check_timeout: 10
+    live_check_timeout: 5
     aggregate_vendors:
       - "Miscellaneous Benefits"
 ```

@@ -126,21 +126,29 @@ def _save_raw_revenue(rows, pulled_at: str) -> Path:
     return path
 
 
-def _pull_stable(totals, pull, what: str):
-    """Pull a dataset, measuring it before and after; refuse if it moved."""
+def _pull_stable(totals, pull, what: str, dataset_id: str):
+    """Pull a dataset, measuring it before and after; refuse if it moved.
+
+    The portal's rowsUpdatedAt is recorded with the build: data_status
+    compares it with the live value to say whether the snapshot is behind.
+    """
+    stamp_before = snapshot.dataset_metadata(dataset_id)["rows_updated_at"]
     before = totals()
     rows = list(pull())
     after = totals()
-    if (before["count"], before["total_cents"]) != (
+    stamp_after = snapshot.dataset_metadata(dataset_id)["rows_updated_at"]
+    if (before["count"], before["total_cents"], stamp_before) != (
         after["count"],
         after["total_cents"],
+        stamp_after,
     ):
         raise snapshot.SnapshotError(
             f"Upstream {what} changed while it was being pulled "
-            f"({before['count']:,} rows before, {after['count']:,} after). "
-            f"Nothing was changed; run the build again."
+            f"({before['count']:,} rows before, {after['count']:,} after; "
+            f"rows updated {stamp_before}, then {stamp_after}). Nothing was "
+            f"changed; run the build again."
         )
-    return rows, after
+    return rows, {**after, "rows_updated_at": stamp_after}
 
 
 def main() -> int:
@@ -196,7 +204,10 @@ def main() -> int:
                 )
         else:
             rows, upstream = _pull_stable(
-                snapshot.upstream_totals, snapshot.pull_rows, "payments"
+                snapshot.upstream_totals,
+                snapshot.pull_rows,
+                "payments",
+                snapshot.DATASET_ID,
             )
             print(
                 f"Upstream payments: {upstream['count']:,} rows, net "
@@ -211,6 +222,7 @@ def main() -> int:
                     columns=snapshot.REVENUE_UPSTREAM_COLUMNS,
                 ),
                 "revenue",
+                snapshot.REVENUE_DATASET_ID,
             )
             print(
                 f"Upstream revenue: {revenue_upstream['count']:,} rows, net "

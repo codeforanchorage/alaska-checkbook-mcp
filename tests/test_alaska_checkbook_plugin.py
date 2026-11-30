@@ -353,22 +353,27 @@ class TestFieldValues:
 
 
 class TestDataStatus:
-    UPSTREAM = {
-        "count": 10,
-        "total_cents": 3033388391,
-        "min_date": "2026-07-01",
+    # What the portal's metadata says when it matches the fixture snapshot.
+    # The fixture records no rowsUpdatedAt, so these compare with its pull
+    # time (2026-11-29T17:00:00Z) unless a test records one.
+    PAYMENTS = {
+        "rows_updated_at": "2026-11-09T19:36:30Z",
+        "rows": 10,
         "max_date": "2026-10-28",
-        "last_modified": "Mon, 09 Nov 2026 19:35:29 GMT",
     }
+    REVENUE = {"rows_updated_at": "2026-11-09T19:39:26Z", "rows": 6, "max_date": None}
 
-    def _stub(self, plugin, **changes):
+    def _stub(self, plugin, payments=None, revenue=None):
         calls = []
 
         async def fetch():
             calls.append(1)
-            return {**self.UPSTREAM, **changes}
+            return {
+                "payments": {**self.PAYMENTS, **(payments or {})},
+                "revenue": {**self.REVENUE, **(revenue or {})},
+            }
 
-        plugin._fetch_upstream_totals = fetch
+        plugin._fetch_portal_state = fetch
         return calls
 
     def test_lists_years_held_with_rows_and_totals(self, plugin, call):
@@ -387,20 +392,100 @@ class TestDataStatus:
         assert "SNAPSHOT_STALE" not in codes(result)
 
     def test_stale_when_the_upstream_count_differs(self, plugin, call):
-        self._stub(plugin, count=14, total_cents=3100000000, max_date="2026-11-30")
+        self._stub(plugin, payments={"rows": 14, "max_date": "2026-11-30"})
         result = call("data_status")
-        assert result.structured_content["live"]["snapshot_is_stale"] is True
+        live = result.structured_content["live"]
+        assert live["snapshot_is_stale"] is True
+        assert live["payments"]["snapshot_is_behind"] is True
+        assert live["revenue"]["snapshot_is_behind"] is False
         assert "SNAPSHOT IS BEHIND THE PORTAL" in text_of(result)
+        assert "14 rows through 2026-11-30" in text_of(result)
+
+    def test_stale_when_reloaded_after_the_pull(self, plugin, call):
+        """Same row count, but the portal reloaded its rows after this
+        snapshot was pulled: amounts may have changed."""
+        self._stub(plugin, payments={"rows_updated_at": "2026-12-09T19:36:30Z"})
+        assert call("data_status").structured_content["live"]["snapshot_is_stale"]
+
+    def test_a_recorded_stamp_is_compared_exactly(self, plugin, call):
+        plugin.meta["info"]["upstream_rows_updated_at"] = "2026-11-09T19:36:30Z"
+        self._stub(plugin)
+        assert not call("data_status").structured_content["live"]["snapshot_is_stale"]
+        checkbook._LIVE_CHECK.clear()
+        # Any other stamp is a reload, even an earlier-looking one.
+        self._stub(plugin, payments={"rows_updated_at": "2026-11-09T19:36:31Z"})
+        assert call("data_status").structured_content["live"]["snapshot_is_stale"]
+
+    def test_stale_revenue_is_reported_too(self, plugin, call):
+        self._stub(plugin, revenue={"rows": 9})
+        result = call("data_status")
+        live = result.structured_content["live"]
+        assert live["snapshot_is_stale"] is True
+        assert live["payments"]["snapshot_is_behind"] is False
+        assert "the portal's revenue was reloaded" in text_of(result)
+
+    def test_missing_column_summaries_are_not_stale(self, plugin, call):
+        self._stub(plugin, payments={"rows": None, "max_date": None})
+        assert not call("data_status").structured_content["live"]["snapshot_is_stale"]
 
     def test_a_new_fiscal_year_upstream_is_named(self, plugin, call):
-        self._stub(
-            plugin,
-            count=3,
-            total_cents=100,
-            min_date="2027-07-01",
-            max_date="2027-07-20",
-        )
+        self._stub(plugin, payments={"rows": 3, "max_date": "2027-07-20"})
         assert "moved on to FY2028" in text_of(call("data_status"))
+
+    def test_the_fetch_reads_both_datasets_metadata(self, plugin, monkeypatch):
+        """The real request path, with the network replaced: two metadata
+        documents, parsed by the same code the build uses."""
+        seen = []
+
+        def handler(request):
+            seen.append(request.url.path)
+            if "qdjq-crxc" in request.url.path:
+                doc = {
+                    "rowsUpdatedAt": 1794252990,
+                    "columns": [
+                        {
+                            "fieldName": "transaction_date",
+                            "cachedContents": {
+                                "non_null": "85593",
+                                "null": "0",
+                                "largest": "2026-10-28T00:00:00.000",
+                            },
+                        }
+                    ],
+                }
+            else:
+                doc = {
+                    "rowsUpdatedAt": 1794253166,
+                    "columns": [{"cachedContents": {"non_null": "1250", "null": "0"}}],
+                }
+            return checkbook.httpx.Response(200, json=doc)
+
+        real_client = checkbook.httpx.AsyncClient
+        monkeypatch.setattr(
+            checkbook.httpx,
+            "AsyncClient",
+            lambda **kw: real_client(
+                transport=checkbook.httpx.MockTransport(handler), **kw
+            ),
+        )
+        # The fixture stubs the method on the instance; call the real one.
+        state = asyncio.run(checkbook.AlaskaCheckbookPlugin._fetch_portal_state(plugin))
+        assert sorted(seen) == [
+            "/api/views/qdjq-crxc.json",
+            "/api/views/y7di-q72w.json",
+        ]
+        assert state == {
+            "payments": {
+                "rows_updated_at": "2026-11-09T19:36:30Z",
+                "rows": 85593,
+                "max_date": "2026-10-28",
+            },
+            "revenue": {
+                "rows_updated_at": "2026-11-09T19:39:26Z",
+                "rows": 1250,
+                "max_date": None,
+            },
+        }
 
     def test_portal_unreachable_still_answers(self, call):
         result = call("data_status")  # the fixture's fetch raises
@@ -420,7 +505,7 @@ class TestDataStatus:
             calls.append(1)
             raise TimeoutError("portal down")
 
-        plugin._fetch_upstream_totals = down
+        plugin._fetch_portal_state = down
         call("data_status")
         call("data_status")
         assert len(calls) == 1
@@ -623,6 +708,19 @@ class TestRevenue:
         assert result.structured_content["status"] == "year_not_published"
         assert "REVENUE IS NOT PUBLISHED HERE" in text_of(result)
         assert "not zero revenue" in text_of(result)
+
+    @pytest.mark.parametrize(
+        "name", ["Department of Revenue", "department of revenue", "Revenue"]
+    )
+    def test_a_payments_style_department_name_works(self, call, name):
+        """Payments say 'Department of Revenue'; revenue says 'Revenue'."""
+        data = call("revenue_stats", department=name).structured_content
+        assert data["filters"] == {"department": "Revenue"}
+        assert data["total_matching"]["net_total"] == 600000.00
+
+    def test_department_of_alone_is_not_every_department(self, call):
+        result = call("revenue_stats", department="Department of")
+        assert not result.success
 
     def test_a_misspelled_source_gets_the_closest_names(self, call):
         result = call("revenue_stats", revenue_source="Federal Reciepts")

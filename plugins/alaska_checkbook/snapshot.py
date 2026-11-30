@@ -383,6 +383,46 @@ def upstream_totals() -> Dict[str, Any]:
     }
 
 
+def views_url(dataset_id: str) -> str:
+    """The dataset's metadata document: about a quarter of a second, where
+    a count-and-sum over the rows takes five."""
+    return f"https://{DATASET_DOMAIN}/api/views/{dataset_id}.json"
+
+
+def parse_metadata(
+    doc: Dict[str, Any], date_field: Optional[str] = None
+) -> Dict[str, Any]:
+    """What a dataset's metadata says about its rows.
+
+    ``rows_updated_at`` (Socrata's ``rowsUpdatedAt``) changes when the
+    rows are reloaded, and is the freshness signal. The row count and the
+    latest ``date_field`` come from the column summaries Socrata caches
+    with the metadata; either is None when the summary is absent.
+    """
+    stamp = doc.get("rowsUpdatedAt")
+    updated = (
+        datetime.fromtimestamp(int(stamp), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        if stamp
+        else None
+    )
+    rows: Optional[int] = None
+    max_date: Optional[str] = None
+    for column in doc.get("columns") or []:
+        cached = column.get("cachedContents") or {}
+        if rows is None and "non_null" in cached:
+            rows = int(cached["non_null"]) + int(cached.get("null") or 0)
+        if date_field and column.get("fieldName") == date_field:
+            max_date = (cached.get("largest") or "")[:10] or None
+    return {"rows_updated_at": updated, "rows": rows, "max_date": max_date}
+
+
+def dataset_metadata(
+    dataset_id: str, date_field: Optional[str] = None
+) -> Dict[str, Any]:
+    body, _ = _get(views_url(dataset_id), timeout=30.0)
+    return parse_metadata(json.loads(body), date_field)
+
+
 def revenue_upstream_totals() -> Dict[str, Any]:
     """Row count and net total in cents of the revenue dataset."""
     query = "select count(*) as n, sum(revenue) as total"
@@ -537,6 +577,8 @@ def load_rows(
             "upstream_min_date": min(r["payment_date"] for r in rows),
             "upstream_max_date": max(r["payment_date"] for r in rows),
             "upstream_last_modified": (upstream or {}).get("last_modified"),
+            # data_status compares the portal's rowsUpdatedAt with this.
+            "upstream_rows_updated_at": (upstream or {}).get("rows_updated_at"),
             "upstream_fiscal_years": ",".join(str(y) for y in sorted(by_year)),
             "dataset": f"{DATASET_DOMAIN}/d/{DATASET_ID}",
         }
@@ -671,6 +713,7 @@ def load_revenue(
             "revenue_upstream_count": len(rows),
             "revenue_upstream_total_cents": total_cents,
             "revenue_upstream_last_modified": (upstream or {}).get("last_modified"),
+            "revenue_rows_updated_at": (upstream or {}).get("rows_updated_at"),
             "revenue_dataset": f"{DATASET_DOMAIN}/d/{REVENUE_DATASET_ID}",
         }
         for key, value in info.items():

@@ -33,11 +33,12 @@ class AlaskaCheckbookPluginConfig(BaseModel):
         description="Time budget for one whole tool call, in seconds",
     )
     live_check_timeout: float = Field(
-        default=10.0,
+        default=5.0,
         gt=0,
         le=15,
         description=(
-            "Timeout for data_status's one live request to the portal. "
+            "Timeout for data_status's live requests to the portal (the "
+            "two datasets' metadata, fetched in parallel). "
             "timeout + live_check_timeout must stay under lambda_timeout."
         ),
     )
