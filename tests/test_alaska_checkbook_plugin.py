@@ -177,6 +177,29 @@ class TestVendors:
         assert top["vendor"] == "Anchorage School District"
         assert top["share_of_net"] == round(28095910.00 / FY2027_NET, 6)
 
+    def test_excluding_aggregates_counts_only_the_names_ranked(self, call):
+        every = call("top_vendors", fiscal_year=2027).structured_content
+        ranked = call(
+            "top_vendors", fiscal_year=2027, exclude_aggregates=True
+        ).structured_content
+        assert ranked["total_matching"]["vendors"] == (
+            every["total_matching"]["vendors"] - 1
+        )
+        assert ranked["total_matching"]["rows"] == every["total_matching"]["rows"]
+
+    @pytest.mark.parametrize("exclude", [False, True])
+    def test_top_vendors_reads_the_payments_twice(self, plugin, call, exclude):
+        """One pass for the totals, one for the ranking: no repeated scan."""
+        statements = []
+        plugin.conn.set_trace_callback(statements.append)
+        try:
+            assert call(
+                "top_vendors", fiscal_year=2027, exclude_aggregates=exclude
+            ).success
+        finally:
+            plugin.conn.set_trace_callback(None)
+        assert len([s for s in statements if "FROM payments" in s]) == 2
+
     def test_aggregate_is_flagged_in_a_vendor_grouping(self, call):
         result = call("spending_stats", group_by=["vendor"], fiscal_year=2027)
         assert "AGGREGATE_VENDOR" in codes(result)

@@ -1493,14 +1493,23 @@ class AlaskaCheckbookPlugin(MCPPlugin):
             f"FROM payments WHERE {where}",
             tuple(params),
         )[0]
-        rows = self._q(
+        return (
+            self._vendor_groups(where, params, limit),
+            total_vendors,
+            total_rows,
+            total_cents or 0,
+        )
+
+    def _vendor_groups(
+        self, where: str, params: List[Any], limit: int
+    ) -> List[sqlite3.Row]:
+        return self._q(
             f"SELECT vendor, COUNT(*), SUM(amount_cents), MIN(payment_date), "
             f"MAX(payment_date), COUNT(DISTINCT department) FROM payments "
             f"WHERE {where} GROUP BY vendor ORDER BY SUM(amount_cents) DESC, vendor "
             f"LIMIT ?",
             tuple(params) + (limit,),
         )
-        return rows, total_vendors, total_rows, total_cents or 0
 
     def _vendor_items(
         self, rows: List[sqlite3.Row], total_cents: int
@@ -1641,17 +1650,28 @@ class AlaskaCheckbookPlugin(MCPPlugin):
         clamp = self._clamp_caveat(limit, requested, self.MAX_VENDORS)
 
         # The share is always of everything matching the filters, pooled
-        # payments included, so excluding them does not inflate it.
-        _, _, all_rows, all_cents = self._vendor_rows(where, params, 0)
+        # payments included, so excluding them does not inflate it. One
+        # pass gives the totals and the count of names ranked: all of them,
+        # or those left once the pooled aggregates are set aside.
         rank_where, rank_params = where, list(params)
+        counted, counted_params = "vendor", []
         if exclude and self._aggregates:
             marks = ",".join("?" for _ in self._aggregates)
+            pooled = sorted(self._aggregates)
             rank_where = (
                 f"{where} AND (vendor IS NULL OR lower(vendor) NOT IN ({marks}))"
             )
-            rank_params += sorted(self._aggregates)
+            rank_params += pooled
+            counted = f"CASE WHEN lower(vendor) NOT IN ({marks}) THEN vendor END"
+            counted_params = pooled
             applied["exclude_aggregates"] = True
-        rows, total_vendors, _, _ = self._vendor_rows(rank_where, rank_params, limit)
+        total_vendors, all_rows, all_cents = self._q(
+            f"SELECT COUNT(DISTINCT {counted}), COUNT(*), SUM(amount_cents) "
+            f"FROM payments WHERE {where}",
+            tuple(counted_params) + tuple(params),
+        )[0]
+        all_cents = all_cents or 0
+        rows = self._vendor_groups(rank_where, rank_params, limit)
         items = self._vendor_items(rows, all_cents)
 
         caveats.insert(0, self._net_caveat())
