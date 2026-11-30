@@ -135,6 +135,20 @@ GROUP_EXPRESSIONS: Dict[str, str] = {
 
 STAT_TYPES = ("sum", "count", "avg", "min", "max", "median")
 
+# revenue_stats: group_by name -> SQL expression over the revenue table.
+REVENUE_GROUP_EXPRESSIONS: Dict[str, str] = {
+    "fiscal_year": "fiscal_year",
+    "month": "month",
+    "year_month": "year_month",
+    "department": "department",
+    "fund": "fund",
+    "fund_name": "fund_name",
+    "revenue_source": "revenue_source",
+}
+REVENUE_TEXT_DIMENSIONS = ("department", "fund_name", "revenue_source")
+# Revenue booked to a fund with no revenue source named.
+FUND_ONLY_TYPE = "FUND"
+
 # Functions a raw WHERE may call (SQLite reports LIKE and GLOB as
 # functions too). Everything else is denied by the authorizer.
 ALLOWED_FUNCTIONS = frozenset(
@@ -177,8 +191,14 @@ CAVEAT_NOT_ALL_SPENDING = "NOT_TOTAL_STATE_SPENDING"
 CAVEAT_VENDOR_STATE = "VENDOR_STATE_IS_NOT_GEOGRAPHY"
 CAVEAT_SNAPSHOT_STALE = "SNAPSHOT_STALE"
 CAVEAT_LIVE_CHECK_FAILED = "LIVE_CHECK_UNAVAILABLE"
+CAVEAT_REVENUE_BY_FUND = "REVENUE_COUNTED_BY_FUND"
+CAVEAT_REVENUE_NO_SOURCE = "REVENUE_SOURCE_NOT_NAMED"
+CAVEAT_REVENUE_NOT_LOADED = "REVENUE_NOT_LOADED"
 
 CAVEAT_CODES = [
+    CAVEAT_REVENUE_BY_FUND,
+    CAVEAT_REVENUE_NO_SOURCE,
+    CAVEAT_REVENUE_NOT_LOADED,
     CAVEAT_NET,
     CAVEAT_PARTIAL_YEAR,
     CAVEAT_ALL_YEARS,
@@ -217,9 +237,10 @@ _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 class _YearNotHeld(Exception):
     """The caller asked for a fiscal year the snapshot does not hold."""
 
-    def __init__(self, year: int) -> None:
+    def __init__(self, year: int, dataset: str = "payments") -> None:
         super().__init__(str(year))
         self.year = year
+        self.dataset = dataset
 
 
 class AlaskaCheckbookPlugin(MCPPlugin):
@@ -359,13 +380,14 @@ class AlaskaCheckbookPlugin(MCPPlugin):
         finally:
             self.conn.set_authorizer(None)
 
-    def _distinct_values(self, field: str) -> List[str]:
-        if field not in self._distinct:
+    def _distinct_values(self, field: str, table: str = "payments") -> List[str]:
+        key = field if table == "payments" else f"{table}.{field}"
+        if key not in self._distinct:
             rows = self._q(
-                f"SELECT DISTINCT {field} FROM payments WHERE {field} IS NOT NULL"
+                f"SELECT DISTINCT {field} FROM {table} WHERE {field} IS NOT NULL"
             )
-            self._distinct[field] = sorted(str(r[0]) for r in rows)
-        return self._distinct[field]
+            self._distinct[key] = sorted(str(r[0]) for r in rows)
+        return self._distinct[key]
 
     # ── Snapshot facts ────────────────────────────────────────────────
 
@@ -408,10 +430,50 @@ class AlaskaCheckbookPlugin(MCPPlugin):
             parts.append(f"FY{y['fiscal_year']}{partial}")
         return ", ".join(parts)
 
+    # Revenue arrives as monthly totals, so a year is complete once June
+    # is in, whatever day of the week June 30 falls on.
+
+    def _revenue_years(self) -> List[int]:
+        return [y["fiscal_year"] for y in self.meta.get("revenue_years", [])]
+
+    def _revenue_year_meta(self, year: int) -> Dict[str, Any]:
+        return next(y for y in self.meta["revenue_years"] if y["fiscal_year"] == year)
+
+    def _revenue_is_partial(self, year: int) -> bool:
+        return self._revenue_year_meta(year)["last_month"] < f"{year}-06"
+
+    @staticmethod
+    def _month_label(year_month: str) -> str:
+        """'2026-10' as 'Oct 2026'."""
+        return f"{MONTH_NAMES[int(year_month[5:7]) - 1]} {year_month[:4]}"
+
+    def _revenue_summary(self) -> str:
+        parts = []
+        for y in self.meta.get("revenue_years", []):
+            partial = (
+                f" (partial: {self._month_label(y['first_month'])} through "
+                f"{self._month_label(y['last_month'])})"
+                if self._revenue_is_partial(y["fiscal_year"])
+                else ""
+            )
+            parts.append(f"FY{y['fiscal_year']}{partial}")
+        return ", ".join(parts) or "no revenue"
+
     def _snapshot_block(self) -> Dict[str, Any]:
         return {
             "pulled_at": self.meta["info"].get("pulled_at"),
             "upstream_last_modified": self.meta["info"].get("upstream_last_modified"),
+            "revenue_fiscal_years": [
+                {
+                    "fiscal_year": y["fiscal_year"],
+                    "rows": y["row_count"],
+                    "net_total": y["net_cents"] / 100,
+                    "first_month": y["first_month"],
+                    "last_month": y["last_month"],
+                    "partial": self._revenue_is_partial(y["fiscal_year"]),
+                }
+                for y in self.meta.get("revenue_years", [])
+            ],
             "fiscal_years": [
                 {
                     "fiscal_year": y["fiscal_year"],
@@ -544,27 +606,27 @@ class AlaskaCheckbookPlugin(MCPPlugin):
             used=limit,
         )
 
-    def _parse_year(self, raw: Any) -> Optional[int]:
+    def _parse_year(self, raw: Any, dataset: str = "payments") -> Optional[int]:
         """A fiscal year argument, or None when not given.
 
         Raises _YearNotHeld for a well-formed year the snapshot lacks:
         that is an answer ("not published here"), not a bad argument.
         """
+        held = self._held_years() if dataset == "payments" else self._revenue_years()
         if raw is None or raw == "":
             return None
         text = str(raw).strip().upper().removeprefix("FY").strip()
         if isinstance(raw, bool) or not text.isdigit():
             raise ToolInputError(
-                f"fiscal_year must be a year such as 2027 (got {raw!r}). "
-                f"Held: {self._held_years()}."
+                f"fiscal_year must be a year such as 2027 (got {raw!r}). Held: {held}."
             )
         year = int(text)
         if year < 100:
             year += 2000
         if not 1990 <= year <= 2100:
             raise ToolInputError(f"fiscal_year {raw!r} is not a plausible year.")
-        if year not in self._held_years():
-            raise _YearNotHeld(year)
+        if year not in held:
+            raise _YearNotHeld(year, dataset)
         return year
 
     @staticmethod
@@ -573,15 +635,73 @@ class AlaskaCheckbookPlugin(MCPPlugin):
         escaped = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         return f"%{escaped}%"
 
-    def _suggest(self, value: str, field: str) -> str:
-        values = self._distinct_values(field)
+    def _suggest(self, value: str, field: str, table: str = "payments") -> str:
+        values = self._distinct_values(field, table)
         lowered = {v.lower(): v for v in values}
         close = difflib.get_close_matches(value.lower(), list(lowered), n=3, cutoff=0.5)
         if close:
             return "Did you mean " + " or ".join(repr(lowered[c]) for c in close) + "?"
         if len(values) <= 25:
             return "Values: " + "; ".join(values) + "."
+        if table == "revenue":
+            return (
+                f"Call revenue_stats(group_by=['{field}']) for the "
+                f"{len(values)} real values."
+            )
         return f"Call list_field_values(field='{field}') for the {len(values)} real values."
+
+    def _match_dimension(
+        self,
+        field: str,
+        raw: Any,
+        table: str,
+        clauses: List[str],
+        params: List[Any],
+        applied: Dict[str, Any],
+        caveats: List[Dict[str, Any]],
+    ) -> None:
+        """Filter one text field: an exact value (case ignored), else every
+        value containing it (said in a caveat when several), else refused
+        with the closest real values."""
+        value = str(raw).strip()
+        values = self._distinct_values(field, table)
+        exact = [v for v in values if v.lower() == value.lower()]
+        if exact:
+            clauses.append(f"{field} = ?")
+            params.append(exact[0])
+            applied[field] = exact[0]
+            return
+        partial = [v for v in values if value.lower() in v.lower()]
+        if not partial:
+            raise ToolInputError(
+                f"No {field} matches {value!r}. {self._suggest(value, field, table)}"
+            )
+        clauses.append(f"{field} IN ({','.join('?' for _ in partial)})")
+        params.extend(partial)
+        applied[field] = partial if len(partial) > 1 else partial[0]
+        if len(partial) > 1:
+            shown = "; ".join(partial[:8]) + ("; ..." if len(partial) > 8 else "")
+            caveats.append(
+                self._caveat(
+                    CAVEAT_SUBSTRING_MATCH,
+                    f"{field}={value!r} is not an exact value; it matched "
+                    f"{len(partial)} values as a substring ({shown}). "
+                    f"Figures cover all of them.",
+                    field=field,
+                    matched=partial,
+                )
+            )
+
+    def _month_arg(self, args: Dict[str, Any]) -> Optional[int]:
+        if args.get("month") in (None, ""):
+            return None
+        month = self._int_arg(args, "month")
+        if not 1 <= month <= 12:
+            raise ToolInputError(
+                f"month must be a calendar month 1-12 (got {month}); 7 is "
+                f"July, the first month of a fiscal year."
+            )
+        return month
 
     def _filters(
         self, args: Dict[str, Any], *, allow: Tuple[str, ...]
@@ -606,13 +726,8 @@ class AlaskaCheckbookPlugin(MCPPlugin):
             params.append(year)
             applied["fiscal_year"] = year
 
-        if "month" in allow and args.get("month") not in (None, ""):
-            month = self._int_arg(args, "month")
-            if not 1 <= month <= 12:
-                raise ToolInputError(
-                    f"month must be a calendar month 1-12 (got {month}); 7 is "
-                    f"July, the first month of a fiscal year."
-                )
+        month = self._month_arg(args) if "month" in allow else None
+        if month is not None:
             clauses.append("month = ?")
             params.append(month)
             applied["month"] = month
@@ -627,35 +742,9 @@ class AlaskaCheckbookPlugin(MCPPlugin):
                 applied[name] = value
 
         for field in TEXT_DIMENSIONS:
-            if field not in allow or args.get(field) in (None, ""):
-                continue
-            value = str(args[field]).strip()
-            values = self._distinct_values(field)
-            exact = [v for v in values if v.lower() == value.lower()]
-            if exact:
-                clauses.append(f"{field} = ?")
-                params.append(exact[0])
-                applied[field] = exact[0]
-                continue
-            partial = [v for v in values if value.lower() in v.lower()]
-            if not partial:
-                raise ToolInputError(
-                    f"No {field} matches {value!r}. {self._suggest(value, field)}"
-                )
-            clauses.append(f"{field} IN ({','.join('?' for _ in partial)})")
-            params.extend(partial)
-            applied[field] = partial if len(partial) > 1 else partial[0]
-            if len(partial) > 1:
-                shown = "; ".join(partial[:8]) + ("; ..." if len(partial) > 8 else "")
-                caveats.append(
-                    self._caveat(
-                        CAVEAT_SUBSTRING_MATCH,
-                        f"{field}={value!r} is not an exact value; it matched "
-                        f"{len(partial)} values as a substring ({shown}). "
-                        f"Figures cover all of them.",
-                        field=field,
-                        matched=partial,
-                    )
+            if field in allow and args.get(field) not in (None, ""):
+                self._match_dimension(
+                    field, args[field], "payments", clauses, params, applied, caveats
                 )
 
         if "fund" in allow and args.get("fund") not in (None, ""):
@@ -743,16 +832,29 @@ class AlaskaCheckbookPlugin(MCPPlugin):
         return lines
 
     def _footer(
-        self, applied: Dict[str, Any], extra: Optional[List[str]] = None
+        self,
+        applied: Dict[str, Any],
+        extra: Optional[List[str]] = None,
+        dataset: str = "payments",
     ) -> str:
         info = self.meta["info"]
         shown = ", ".join(f"{k}={v!r}" for k, v in applied.items()) or "none"
+        if dataset == "revenue":
+            dataset_id = snapshot.REVENUE_DATASET_ID
+            pulled = (info.get("revenue_pulled_at") or "unknown")[:10]
+            modified = info.get("revenue_upstream_last_modified")
+            holds = f"revenue for {self._revenue_summary()}"
+        else:
+            dataset_id = snapshot.DATASET_ID
+            pulled = self._pulled_date()
+            modified = info.get("upstream_last_modified")
+            holds = self._years_summary()
         lines = [
             "---",
             "Source: Checkbook Alaska (checkbook.alaska.gov), State of Alaska "
-            f"Division of Finance; dataset {snapshot.DATASET_DOMAIN}/d/{snapshot.DATASET_ID}. Unaudited.",
-            f"Snapshot: pulled {self._pulled_date()}; portal data last modified "
-            f"{info.get('upstream_last_modified') or 'unknown'}; holds {self._years_summary()}.",
+            f"Division of Finance; dataset {snapshot.DATASET_DOMAIN}/d/{dataset_id}. Unaudited.",
+            f"Snapshot: pulled {pulled}; portal data last modified "
+            f"{modified or 'unknown'}; holds {holds}.",
             f"Filters applied: {shown}",
         ]
         if extra:
@@ -768,6 +870,7 @@ class AlaskaCheckbookPlugin(MCPPlugin):
         caveats: List[Dict[str, Any]],
         applied: Dict[str, Any],
         footer_extra: Optional[List[str]] = None,
+        dataset: str = "payments",
     ) -> str:
         lines = list(head)
         if caveats:
@@ -777,7 +880,7 @@ class AlaskaCheckbookPlugin(MCPPlugin):
             lines.append("")
             lines.extend(body)
         lines.append("")
-        lines.append(self._footer(applied, footer_extra))
+        lines.append(self._footer(applied, footer_extra, dataset))
         return "\n".join(lines)
 
     def _fit(
@@ -835,17 +938,31 @@ class AlaskaCheckbookPlugin(MCPPlugin):
         out.update(payload)
         return out
 
-    def _year_not_held(self, year: int) -> Tuple[str, Dict[str, Any]]:
-        message = (
-            f"FY{year} IS NOT PUBLISHED HERE. This is not zero spending: this "
-            f"server holds {self._years_summary()} and has no data at all for "
-            f"FY{year} ({self._year_span(year)}). Checkbook Alaska publishes "
-            f"only the current fiscal year and removes the previous one each "
-            f"July; this server keeps a year only from when it began "
-            f"collecting. Do not report $0 or 'no payments' for FY{year}."
-        )
+    def _year_not_held(
+        self, year: int, dataset: str = "payments"
+    ) -> Tuple[str, Dict[str, Any]]:
+        if dataset == "revenue":
+            message = (
+                f"FY{year} REVENUE IS NOT PUBLISHED HERE. This is not zero "
+                f"revenue: this server holds revenue for "
+                f"{self._revenue_summary()} and has none at all for FY{year} "
+                f"({self._year_span(year)}). Checkbook Alaska publishes only "
+                f"the current fiscal year; this server keeps revenue only "
+                f"from when it began collecting it. Do not report $0 for "
+                f"FY{year}."
+            )
+        else:
+            message = (
+                f"FY{year} IS NOT PUBLISHED HERE. This is not zero spending: "
+                f"this server holds {self._years_summary()} and has no data at "
+                f"all for FY{year} ({self._year_span(year)}). Checkbook Alaska "
+                f"publishes only the current fiscal year and removes the "
+                f"previous one each July; this server keeps a year only from "
+                f"when it began collecting. Do not report $0 or 'no payments' "
+                f"for FY{year}."
+            )
         caveat = self._caveat(CAVEAT_YEAR_NOT_PUBLISHED, message, fiscal_year=year)
-        text = message + "\n\n" + self._footer({"fiscal_year": year})
+        text = message + "\n\n" + self._footer({"fiscal_year": year}, dataset=dataset)
         structured = {
             "status": "year_not_published",
             "filters": {"fiscal_year": year},
@@ -1006,12 +1123,39 @@ class AlaskaCheckbookPlugin(MCPPlugin):
             )
         )
         body.append("")
+        if self.meta.get("revenue_years"):
+            body.append(
+                "Revenue held (revenue_stats; monthly totals by fund, "
+                "department and revenue source):"
+            )
+            body.extend(
+                self._table(
+                    ["fiscal_year", "rows", "net_revenue", "months", "complete"],
+                    [
+                        [
+                            f"FY{y['fiscal_year']}",
+                            f"{y['row_count']:,}",
+                            self._money(y["net_cents"]),
+                            f"{self._month_label(y['first_month'])} to "
+                            f"{self._month_label(y['last_month'])}",
+                            "no (partial)"
+                            if self._revenue_is_partial(y["fiscal_year"])
+                            else "yes",
+                        ]
+                        for y in self.meta["revenue_years"]
+                    ],
+                )
+            )
+            body.append("")
+        else:
+            body.append("Revenue: not loaded in this snapshot.")
+            body.append("")
         if live["ok"]:
             state = (
                 "BEHIND the portal" if live_block["snapshot_is_stale"] else "current"
             )
             body.append(
-                f"Live portal check ({live['checked_at']}): {live['count']:,} "
+                f"Live portal check of the payments ({live['checked_at']}): {live['count']:,} "
                 f"rows, net {self._money(live['total_cents'])}, "
                 f"{live['min_date']} to {live['max_date']}. Snapshot is {state}."
             )
@@ -1047,7 +1191,10 @@ class AlaskaCheckbookPlugin(MCPPlugin):
             return sorted_cents[mid] / 100
         return (sorted_cents[mid - 1] + sorted_cents[mid]) / 200
 
-    def _parse_group_by(self, raw: Any) -> List[str]:
+    def _parse_group_by(
+        self, raw: Any, expressions: Optional[Dict[str, str]] = None
+    ) -> List[str]:
+        expressions = expressions or GROUP_EXPRESSIONS
         if raw in (None, "", []):
             return []
         names = raw if isinstance(raw, list) else str(raw).split(",")
@@ -1056,14 +1203,12 @@ class AlaskaCheckbookPlugin(MCPPlugin):
             name = str(name).strip()
             if not name:
                 continue
-            if name not in GROUP_EXPRESSIONS:
-                close = difflib.get_close_matches(
-                    name.lower(), list(GROUP_EXPRESSIONS), n=1
-                )
+            if name not in expressions:
+                close = difflib.get_close_matches(name.lower(), list(expressions), n=1)
                 hint = f" Did you mean {close[0]!r}?" if close else ""
                 raise ToolInputError(
                     f"Cannot group by {name!r}.{hint} Groupable fields: "
-                    f"{', '.join(GROUP_EXPRESSIONS)}."
+                    f"{', '.join(expressions)}."
                 )
             if name not in out:
                 out.append(name)
@@ -1749,6 +1894,242 @@ class AlaskaCheckbookPlugin(MCPPlugin):
             applied, caveats, field=field, total_values=total_values, values=values
         )
 
+    # ── Revenue ───────────────────────────────────────────────────────
+
+    def _revenue_caveats(
+        self, year: Optional[int], fund_only_cents: int, total_cents: int
+    ) -> List[Dict[str, Any]]:
+        """What every revenue figure needs said with it."""
+        caveats = [
+            self._caveat(
+                CAVEAT_NET,
+                "Revenue figures are NET: negative rows are included and "
+                "reduce the total (some months of the pension and retiree "
+                "health trust funds are negative by tens of millions).",
+            ),
+            self._caveat(
+                CAVEAT_REVENUE_BY_FUND,
+                "This is revenue as booked to each state fund, NOT total "
+                "state revenue. Money moved from one fund to another (for "
+                "example from the General Fund into the Permanent Fund "
+                "Dividend Fund or the Public Education Fund) can appear as "
+                "revenue of both, and retirement and trust funds are "
+                "included, so a sum across funds overstates what the State "
+                "took in. Report figures per fund or per revenue source; do "
+                "not call a cross-fund total 'state revenue'.",
+            ),
+        ]
+        if fund_only_cents:
+            share = (
+                f"{fund_only_cents / total_cents:.0%} of this net total"
+                if total_cents > 0
+                else "Part of this net total"
+            )
+            caveats.append(
+                self._caveat(
+                    CAVEAT_REVENUE_NO_SOURCE,
+                    f"{share} ({self._money(fund_only_cents)}) is "
+                    f"revenue_source 'FUND ONLY': revenue booked to a fund "
+                    f"with no revenue source named. The data does not say "
+                    f"whether it is a tax, a royalty, investment income or a "
+                    f"transfer from another fund. exclude_fund_only=true "
+                    f"leaves it out.",
+                    net_total=fund_only_cents / 100,
+                )
+            )
+        years = [year] if year is not None else self._revenue_years()
+        if year is None and len(years) > 1:
+            caveats.append(
+                self._caveat(
+                    CAVEAT_ALL_YEARS,
+                    f"No fiscal_year filter: figures combine every year of "
+                    f"revenue held ({self._revenue_summary()}).",
+                )
+            )
+        for y in years:
+            if self._revenue_is_partial(y):
+                meta = self._revenue_year_meta(y)
+                caveats.append(
+                    self._caveat(
+                        CAVEAT_PARTIAL_YEAR,
+                        f"FY{y} revenue is PARTIAL: "
+                        f"{self._month_label(meta['first_month'])} through "
+                        f"{self._month_label(meta['last_month'])} only (the "
+                        f"fiscal year runs {self._year_span(y)}). Do not "
+                        f"present it as a full-year total or compare it with "
+                        f"a full year.",
+                        fiscal_year=y,
+                        through=meta["last_month"],
+                    )
+                )
+        return caveats
+
+    async def _revenue_stats(self, args: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
+        if not self.meta.get("revenue_years"):
+            caveat = self._caveat(
+                CAVEAT_REVENUE_NOT_LOADED,
+                "This snapshot holds no revenue data (it was built before "
+                "revenue was added). Nothing here says what the State took "
+                "in; this is not zero revenue.",
+            )
+            text = self._compose(["REVENUE NOT LOADED"], [], [caveat], {})
+            return text, self._structured({}, [caveat])
+
+        clauses: List[str] = []
+        params: List[Any] = []
+        applied: Dict[str, Any] = {}
+        caveats: List[Dict[str, Any]] = []
+        year = self._parse_year(args.get("fiscal_year"), "revenue")
+        if year is not None:
+            clauses.append("fiscal_year = ?")
+            params.append(year)
+            applied["fiscal_year"] = year
+        month = self._month_arg(args)
+        if month is not None:
+            clauses.append("month = ?")
+            params.append(month)
+            applied["month"] = month
+        for field in REVENUE_TEXT_DIMENSIONS:
+            if args.get(field) not in (None, ""):
+                self._match_dimension(
+                    field, args[field], "revenue", clauses, params, applied, caveats
+                )
+        if args.get("fund") not in (None, ""):
+            value = str(args["fund"]).strip()
+            if value not in self._distinct_values("fund", "revenue"):
+                raise ToolInputError(
+                    f"No fund code {value!r} in the revenue data. Fund codes "
+                    f"are numbers such as '1004' (General Fund); filter by "
+                    f"name with fund_name."
+                )
+            clauses.append("fund = ?")
+            params.append(value)
+            applied["fund"] = value
+        if self._bool_arg(args, "exclude_fund_only"):
+            clauses.append("revenue_type IS NOT ?")
+            params.append(FUND_ONLY_TYPE)
+            applied["exclude_fund_only"] = True
+        where = " AND ".join(clauses) if clauses else "1=1"
+
+        group_by = self._parse_group_by(args.get("group_by"), REVENUE_GROUP_EXPRESSIONS)
+        order = str(args.get("order") or "value").strip().lower()
+        if order not in ("value", "group"):
+            raise ToolInputError("order must be 'value' or 'group'")
+        limit, requested = self._clamp_limit(args, 50, self.MAX_GROUPS)
+        clamp = self._clamp_caveat(limit, requested, self.MAX_GROUPS)
+
+        total_rows, total_cents, fund_only_cents = self._q(
+            f"SELECT COUNT(*), SUM(amount_cents), SUM(CASE WHEN revenue_type = ? "
+            f"THEN amount_cents ELSE 0 END) FROM revenue WHERE {where}",
+            (FUND_ONLY_TYPE, *params),
+        )[0]
+        total_cents = total_cents or 0
+        caveats[:0] = self._revenue_caveats(year, fund_only_cents or 0, total_cents)
+        if clamp:
+            caveats.append(clamp)
+
+        select_names = list(group_by)
+        if "fund" in group_by and "fund_name" not in group_by:
+            select_names.insert(select_names.index("fund") + 1, "fund_name")
+        exprs = [REVENUE_GROUP_EXPRESSIONS[g] for g in select_names]
+        groups: List[Dict[str, Any]] = []
+        total_groups = 0
+        if total_rows and group_by:
+            rows = self._q(
+                f"SELECT {', '.join(exprs)}, COUNT(*), SUM(amount_cents) "
+                f"FROM revenue WHERE {where} GROUP BY {', '.join(exprs)}",
+                tuple(params),
+            )
+            groups = [
+                {
+                    "key": tuple(r[: len(exprs)]),
+                    "rows": r[len(exprs)],
+                    "cents": r[len(exprs) + 1] or 0,
+                }
+                for r in rows
+            ]
+            total_groups = len(groups)
+            if order == "value":
+                groups.sort(key=lambda g: (-g["cents"], [str(k) for k in g["key"]]))
+            else:
+                groups.sort(
+                    key=lambda g: [
+                        (k is None, "" if k is None else k) for k in g["key"]
+                    ]
+                )
+            groups = groups[:limit]
+
+        if not total_rows:
+            caveats.append(
+                self._caveat(
+                    CAVEAT_NO_ROWS,
+                    f"NO ROWS MATCHED these filters in the revenue held "
+                    f"({self._revenue_summary()}). That means no matching "
+                    f"revenue row for the months held, not that none was "
+                    f"received.",
+                )
+            )
+        if total_groups > len(groups):
+            caveats.append(
+                self._caveat(
+                    CAVEAT_TRUNCATED,
+                    f"TRUNCATED: showing {len(groups):,} of {total_groups:,} "
+                    f"groups (limit={limit}). The groups shown do not sum to "
+                    f"the total; the TOTAL MATCHING line does.",
+                    shown=len(groups),
+                    total=total_groups,
+                )
+            )
+
+        head = [
+            f"TOTAL MATCHING: {total_rows:,} rows, net revenue "
+            f"{self._money(total_cents)}"
+            + (f" in {total_groups:,} groups" if group_by else "")
+        ]
+        body: List[str] = []
+        if groups:
+            body = self._table(
+                select_names + ["rows", "net_revenue", "share_of_net"],
+                [
+                    [self._group_display(n, v) for n, v in zip(select_names, g["key"])]
+                    + [
+                        f"{g['rows']:,}",
+                        self._money(g["cents"]),
+                        f"{g['cents'] / total_cents:.1%}" if total_cents else "--",
+                    ]
+                    for g in groups
+                ],
+            )
+        structured_groups = []
+        for g in groups:
+            item: Dict[str, Any] = dict(zip(select_names, g["key"]))
+            item.update(rows=g["rows"], net_total=g["cents"] / 100)
+            structured_groups.append(item)
+
+        text = self._compose(
+            head,
+            body,
+            caveats,
+            applied,
+            [
+                f"Grouped by: {', '.join(group_by) or 'nothing (one total)'}; "
+                f"order={order}; limit={limit}"
+            ],
+            dataset="revenue",
+        )
+        return text, self._structured(
+            applied,
+            caveats,
+            total_matching={
+                "rows": total_rows,
+                "net_total": total_cents / 100,
+                "fund_only_net_total": (fund_only_cents or 0) / 100,
+            },
+            group_by=group_by,
+            total_groups=total_groups,
+            groups=structured_groups,
+        )
+
     # ── Tool definitions ──────────────────────────────────────────────
 
     @staticmethod
@@ -1790,6 +2171,21 @@ class AlaskaCheckbookPlugin(MCPPlugin):
                             "required": ["fiscal_year", "rows", "net_total", "partial"],
                         },
                     },
+                    "revenue_fiscal_years": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "fiscal_year": {"type": "integer"},
+                                "rows": {"type": "integer"},
+                                "net_total": {"type": "number"},
+                                "first_month": {"type": "string"},
+                                "last_month": {"type": "string"},
+                                "partial": {"type": "boolean"},
+                            },
+                            "required": ["fiscal_year", "rows", "net_total", "partial"],
+                        },
+                    },
                 },
                 "required": ["fiscal_years"],
             },
@@ -1804,6 +2200,11 @@ class AlaskaCheckbookPlugin(MCPPlugin):
     def get_tools(self) -> List[ToolDefinition]:
         annotations = {"readOnlyHint": True, "openWorldHint": False}
         held = self._years_summary() if self.meta["years"] else "see data_status"
+        revenue_held = (
+            self._revenue_summary()
+            if self.meta.get("revenue_years")
+            else "see data_status"
+        )
         scope = (
             f"State of Alaska payments from Checkbook Alaska, answered from a "
             f"snapshot holding {held}. A fiscal year not held is NOT "
@@ -2162,6 +2563,84 @@ class AlaskaCheckbookPlugin(MCPPlugin):
                 output_schema=rows_schema,
                 annotations=annotations,
             ),
+            ToolDefinition(
+                name="revenue_stats",
+                title="Checkbook Alaska: revenue by fund and source",
+                description=(
+                    "What the State took in, from Checkbook Alaska's Revenue "
+                    "Data Detail: monthly net revenue by fund, department and "
+                    "revenue source, optionally grouped by up to 3 of "
+                    f"{', '.join(REVENUE_GROUP_EXPRESSIONS)}. Example -- "
+                    "revenue by source in FY2027: "
+                    "revenue_stats(group_by=['revenue_source'], "
+                    "fiscal_year=2027). This is revenue as booked to each "
+                    "fund, NOT total state revenue: transfers between funds "
+                    "can count twice, and the largest source, 'FUND ONLY', "
+                    "names no source at all. Monthly totals only, no "
+                    "individual receipts or payers. "
+                    f"Revenue held: {revenue_held}. A fiscal year not held "
+                    "is NOT PUBLISHED HERE, which is not zero revenue."
+                ),
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "group_by": {
+                            "type": "array",
+                            "items": {
+                                "type": "string",
+                                "enum": list(REVENUE_GROUP_EXPRESSIONS),
+                            },
+                            "description": "Up to 3 fields. Omit for one overall total.",
+                        },
+                        "fiscal_year": {
+                            **fy,
+                            "description": (
+                                "State fiscal year, e.g. 2027. Revenue held: "
+                                f"{revenue_held}. Omit for every year held."
+                            ),
+                        },
+                        "month": common["month"],
+                        "department": dim(
+                            "Department the revenue is booked to", "Revenue"
+                        ),
+                        "fund_name": dim("Fund name", "General Fund"),
+                        "fund": common["fund"],
+                        "revenue_source": dim("Revenue source", "Federal Receipts"),
+                        "exclude_fund_only": {
+                            "type": "boolean",
+                            "default": False,
+                            "description": "Leave out 'FUND ONLY' rows (revenue with no source named).",
+                        },
+                        "order": {
+                            "type": "string",
+                            "enum": ["value", "group"],
+                            "default": "value",
+                            "description": "'value' ranks largest first; 'group' sorts by group name (use for month or year_month).",
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "default": 50,
+                            "description": f"Groups to return, 1-{self.MAX_GROUPS}.",
+                        },
+                    },
+                },
+                output_schema=self._output_schema(
+                    {
+                        "total_matching": {
+                            "type": "object",
+                            "properties": {
+                                "rows": {"type": "integer"},
+                                "net_total": {"type": "number"},
+                                "fund_only_net_total": {"type": "number"},
+                            },
+                        },
+                        "group_by": {"type": "array", "items": {"type": "string"}},
+                        "total_groups": {"type": "integer"},
+                        "groups": {"type": "array", "items": {"type": "object"}},
+                    }
+                ),
+                annotations=annotations,
+            ),
         ]
 
     async def execute_tool(
@@ -2175,6 +2654,7 @@ class AlaskaCheckbookPlugin(MCPPlugin):
             "get_line_items": self._get_line_items,
             "list_field_values": self._list_field_values,
             "query_checkbook": self._query_checkbook,
+            "revenue_stats": self._revenue_stats,
         }
         handler = handlers.get(tool_name)
         if handler is None:
@@ -2189,7 +2669,7 @@ class AlaskaCheckbookPlugin(MCPPlugin):
             except _YearNotHeld as missing:
                 # An answer, not an error: the caller must be able to
                 # tell "not published here" from "nothing was spent".
-                text, structured = self._year_not_held(missing.year)
+                text, structured = self._year_not_held(missing.year, missing.dataset)
             return ToolResult(
                 content=[{"type": "text", "text": text}],
                 success=True,

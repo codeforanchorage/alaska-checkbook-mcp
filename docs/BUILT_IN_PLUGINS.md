@@ -5,9 +5,8 @@ This fork ships one plugin.
 ## `alaska_checkbook`
 
 Read-only tools over Checkbook Alaska, the State of Alaska's unaudited
-non-payroll and payroll expenditures, a payroll cost rollup, procurement, and
-revenue. The tools, the tables and the dataset's traps are documented in
-[CHECKBOOK.md](CHECKBOOK.md).
+payments and monthly revenue, answered from a snapshot. The tools, the fields
+and the data's traps are documented in [CHECKBOOK.md](CHECKBOOK.md).
 
 ### Configuration
 
@@ -30,14 +29,14 @@ complete configuration this fork deploys.
 Tool names carry the plugin prefix on the wire, for example
 `alaska_checkbook__spending_stats`.
 
-- `list_tables()`
-- `get_table_schema(table)`
-- `spending_stats(table, group_by, stat_type, …filters)`
-- `search_by_vendor(name_contains, table, fiscal_year, limit)`
-- `top_vendors(fiscal_year, business_area, table, n)`
-- `get_line_items(table, …filters, order_by, limit, offset)`
-- `list_field_values(table, field, limit)`
-- `query_checkbook(table, where, out_fields, order_by, limit, offset)`
+- `data_status()`
+- `spending_stats(group_by, stat_type, order, limit, …filters)`
+- `search_by_vendor(name, limit, …filters)`
+- `top_vendors(limit, exclude_aggregates, …filters)`
+- `get_line_items(…filters, fields, order_by, limit, offset)`
+- `list_field_values(field, contains, fiscal_year, department, order, limit)`
+- `query_checkbook(where, fields, order_by, limit, offset)`
+- `revenue_stats(group_by, order, limit, exclude_fund_only, …filters)`
 
 ## Upstream plugins not in this fork
 

@@ -297,6 +297,7 @@ TOOLS = {
     "get_line_items",
     "list_field_values",
     "query_checkbook",
+    "revenue_stats",
 }
 schemas = {}
 
@@ -311,7 +312,7 @@ try:
         f"{len(tools)} tools",
     )
     check(
-        "the seven tools are served",
+        "the eight tools are served",
         {n.split("__", 1)[1] for n in names} == TOOLS,
         str(sorted(names)),
     )
@@ -515,6 +516,36 @@ try:
 except Exception as e:
     check("query_checkbook", False, repr(e))
 
+try:
+    r = call_tool("revenue_stats", {"group_by": ["revenue_source"], "limit": 200})
+    sc = structured_of(r)
+    held = sc["snapshot"].get("revenue_fiscal_years") or []
+    codes = {c["code"] for c in sc["caveats"]}
+    check(
+        "revenue_stats totals the revenue held",
+        bool(held)
+        and abs(sc["total_matching"]["net_total"] - sum(y["net_total"] for y in held))
+        < 0.01,
+        f"{sc['total_matching']['rows']:,} rows, net "
+        f"${sc['total_matching']['net_total']:,.2f}",
+    )
+    check(
+        "revenue sources sum to the revenue total",
+        abs(
+            sum(g["net_total"] for g in sc["groups"])
+            - sc["total_matching"]["net_total"]
+        )
+        < 0.01,
+        f"{sc['total_groups']} sources",
+    )
+    check(
+        "revenue says it is not total state revenue, and names FUND ONLY",
+        {"REVENUE_COUNTED_BY_FUND", "REVENUE_SOURCE_NOT_NAMED"} <= codes,
+    )
+    validate_structured("revenue_stats", "revenue_stats", sc)
+except Exception as e:
+    check("revenue_stats", False, repr(e))
+
 
 # ── 5. the guardrails that stop a confidently wrong figure ─────────────────
 
@@ -582,7 +613,7 @@ except Exception as e:
 # to the legacy checks yet breaks every real session.
 
 SERVER_NAME = "Checkbook Alaska MCP"
-N_TOOLS = 7
+N_TOOLS = len(TOOLS)
 MODERN = "2026-07-28"
 MODERN_META = {
     "io.modelcontextprotocol/protocolVersion": MODERN,

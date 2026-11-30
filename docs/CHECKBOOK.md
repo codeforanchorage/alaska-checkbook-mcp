@@ -11,9 +11,9 @@ From a SQLite snapshot (`data/alaska_checkbook.sqlite`), not from the portal.
 
 | | |
 |---|---|
-| Source | "Expense Details Updated", `stateofalaska.data.socrata.com/d/qdjq-crxc`, the dataset behind the portal. Open, no key. |
-| Build | `scripts/build_snapshot.py` pulls the whole dataset as CSV (about four requests) and loads it. |
-| Verification | The build fails, changing nothing, unless rows loaded equal the portal's count and net totals agree to the cent, measured before and after the pull. |
+| Source | Payments: "Expense Details Updated", `stateofalaska.data.socrata.com/d/qdjq-crxc`, the dataset behind the portal. Revenue: "Revenue Data Detail", `y7di-q72w`. Both open, no key. |
+| Build | `scripts/build_snapshot.py` pulls both datasets whole as CSV (about eight requests) and loads them into one file. |
+| Verification | The build fails, changing nothing, unless for each dataset the rows loaded equal the portal's count and net totals agree to the cent, measured before and after the pull. |
 | Archive | A build replaces only the fiscal years present in the pull. A year the portal has stopped serving is kept. A year is never replaced by a pull with under half its rows unless `--allow-shrink` is passed. |
 | Raw copy | Each pull is saved to `data/raw/` as gzipped CSV. Back it up: `data/` is not in git. |
 | Delivery | The file is packaged inside the Lambda. Refresh = rebuild and redeploy. |
@@ -58,7 +58,8 @@ All are read-only and declare an `outputSchema`.
 | `top_vendors` | Ranking by net total with filters; aggregates flagged, or left out with `exclude_aggregates` |
 | `get_line_items` | Payment rows with filters, sort, limit and offset |
 | `list_field_values` | Distinct values of a field with rows and net total: how to find exact names |
-| `query_checkbook` | Escape hatch: one SQL WHERE expression over the fields |
+| `query_checkbook` | Escape hatch: one SQL WHERE expression over the payment fields |
+| `revenue_stats` | Monthly revenue by fund, department and revenue source: net total, optionally grouped (see [Revenue](#revenue)) |
 
 ### Filters
 
@@ -101,7 +102,9 @@ Each `NOTE:` is also a structured caveat with a stable code: `NET_OF_REFUNDS`,
 `PARTIAL_YEAR`, `ALL_YEARS_COMBINED`, `YEAR_NOT_PUBLISHED`, `AGGREGATE_VENDOR`,
 `VENDOR_SPELLING_VARIANTS`, `TRUNCATED`, `LIMIT_CLAMPED`, `NO_ROWS_MATCHED`,
 `OFFSET_PAST_END`, `SUBSTRING_MATCH`, `NOT_TOTAL_STATE_SPENDING`,
-`VENDOR_STATE_IS_NOT_GEOGRAPHY`, `SNAPSHOT_STALE`, `LIVE_CHECK_UNAVAILABLE`.
+`VENDOR_STATE_IS_NOT_GEOGRAPHY`, `SNAPSHOT_STALE`, `LIVE_CHECK_UNAVAILABLE`,
+and for revenue `REVENUE_COUNTED_BY_FUND`, `REVENUE_SOURCE_NOT_NAMED`,
+`REVENUE_NOT_LOADED`.
 
 ### A fiscal year that is not held
 
@@ -127,6 +130,39 @@ Three layers keep it to that:
    permits reading the `payments` columns and calling the listed functions,
    and nothing else. A query running past the tool's time budget is stopped.
 
+## Revenue
+
+`revenue_stats` answers from the `revenue` table, loaded from the portal's
+Revenue Data Detail: one row per month, fund, department and revenue type,
+about 300 to 350 rows a month (1,250 for July to October 2026). There are no
+payers and no individual receipts.
+
+- **Revenue as booked to each fund, not total state revenue.** Money moved
+  between funds (General Fund to the Permanent Fund Dividend Fund or the
+  Public Education Fund) can appear as revenue of both, and retirement and
+  trust funds are included. Every answer carries `REVENUE_COUNTED_BY_FUND`.
+- **"FUND ONLY".** The largest revenue source (64% of net revenue in FY2027 so
+  far) is revenue booked to a fund with no source named: the data does not say
+  whether it is a tax, a royalty, investment income or a transfer. Its share
+  is stated (`REVENUE_SOURCE_NOT_NAMED`); `exclude_fund_only=true` leaves it
+  out.
+- **Net.** Pension and retiree health trust funds have months that are
+  negative by tens of millions.
+- **Fiscal year.** Upstream gives a `year` and a month name. `year` is read as
+  the calendar year (July-October 2026 arrive as 2026, fiscal 2027). The FY
+  label reading agrees until January; a revenue month that maps to a fiscal
+  year the payments do not hold stops the build, so the first January load
+  settles which reading is right.
+- **Partial year.** A revenue year is complete when June is in.
+- Filters: `fiscal_year`, `month`, `department`, `fund` (code), `fund_name`,
+  `revenue_source`, `exclude_fund_only`. Group by up to three of
+  `fiscal_year`, `month`, `year_month`, `department`, `fund`, `fund_name`,
+  `revenue_source`.
+- The `revenue` table is not reachable from `query_checkbook`: the authorizer
+  permits the `payments` columns only.
+- `data_status` lists the revenue held. Its live check compares the payments
+  only.
+
 ## Configuration
 
 ```yaml
@@ -151,5 +187,5 @@ brought up to date.
 - Earlier fiscal years. The Division of Finance page that linked Payment
   Detail Reports is gone; there is no public source today.
 - The other AS 37.05.210 reports, which are open datasets on the same domain:
-  revenue detail, fund balance, employee counts, and the quasi-corporation
-  files (see SOURCE_NOTES.md section 8).
+  fund balance, employee counts, and the quasi-corporation files (see
+  SOURCE_NOTES.md section 8).

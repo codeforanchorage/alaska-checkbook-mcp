@@ -52,7 +52,7 @@ Claude → HTTP POST /mcp
 **Plugin files** (`plugins/alaska_checkbook/`):
 
 - `snapshot.py`: schema, the upstream pull, the loader and the read-only connection. Standard library only, so `scripts/check_snapshot.py` can import it by path with any Python. The tests build their fixture database with the same `load_rows` that builds the shipped one.
-- `plugin.py`: the seven tools, the `FIELDS` registry, caveats, rendering.
+- `plugin.py`: the eight tools, the `FIELDS` registry, caveats, rendering.
 - `where_validator.py`: the readable first check on a raw WHERE clause.
 - `config_schema.py`: pydantic config; unknown keys are refused.
 
@@ -70,6 +70,12 @@ Rules that must hold, each pinned in `tests/test_snapshot.py`:
 - **Money is summed in integer cents** (`amount_cents`). `amount` is the same value as a float for display and filters.
 - **Row ids are not keys.** The portal reissues every `:id` on each monthly load.
 - **Vendor private data is not loaded.** `alias_dba` is not requested from upstream and the separate Vendor Dataset (addresses, phones) is never touched. Do not add either.
+
+**Revenue** (`revenue` and `revenue_meta`, from the Revenue Data Detail dataset `y7di-q72w`) is loaded by `load_revenue` in the same build, by the same rules (exact count and cents, keep every year, no shrink). Pinned in `tests/test_snapshot.py::TestRevenue`:
+
+- Upstream's `year` is read as the **calendar** year of the month. Every revenue fiscal year must be one the payments hold; otherwise the build stops. That check is what catches it if `year` turns out to be an FY label when January data arrive: fix `clean_revenue_row` and `SOURCE_NOTES.md` then, do not loosen the check.
+- `revenue_stats` always says it is revenue booked per fund, not total state revenue (`REVENUE_COUNTED_BY_FUND`), and states the "FUND ONLY" share. The `revenue` table is outside `query_checkbook`'s authorizer; keep it so.
+- A snapshot built before revenue has no revenue tables: `read_meta` returns no revenue years and `revenue_stats` answers `REVENUE_NOT_LOADED`.
 
 `data/raw/` holds each pull as gzipped CSV. It is the only way to reload a fiscal year after July; it is not in git and must be backed up elsewhere: build with `--upload`, which copies the raw pull and the snapshot to the private, versioned bucket `alaska-checkbook-opencontext-data` (`raw/`, `snapshot/`) after a successful build.
 
@@ -96,7 +102,7 @@ Each is enforced by a test in `tests/test_alaska_checkbook_plugin.py`; change th
 
 `config-alaska-checkbook.yaml` is the tracked source of truth; `config.yaml` is the gitignored copy that ships, and the two must be byte-identical (`tests/test_deployment_config.py`, and `deploy.sh` refuses otherwise). Config does NOT support `${ENV_VAR}` substitution. For Lambda, `config.yaml` is shipped inside the package.
 
-**The `instructions:` block states dated facts**: fiscal years held, pull date, last payment date, the aggregate's share. `tests/test_instructions.py::TestInstructionsMatchTheSnapshot` compares them with the built snapshot. After a rebuild that changes them the test fails: update the text, copy the config, then deploy.
+**The `instructions:` block states dated facts**: fiscal years held, pull date, last payment date, the aggregate's share, the revenue months held. `tests/test_instructions.py::TestInstructionsMatchTheSnapshot` compares them with the built snapshot. After a rebuild that changes them the test fails: update the text, copy the config, then deploy.
 
 `lambda_memory` and `lambda_timeout` are read from `config.yaml` in preference to the tfvars (see the `locals` block in `terraform/aws/main.tf`); `lambda_name` is the opposite. `terraform/aws/config.yaml` is a build artifact written by `deploy.sh`.
 

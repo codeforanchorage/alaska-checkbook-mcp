@@ -8,6 +8,10 @@ each July, so the snapshot is also the archive: a build replaces only
 the fiscal years present in the pull and never drops a year because
 upstream stopped serving it.
 
+The same file holds the portal's "Revenue Data Detail" dataset (y7di-q72w,
+monthly revenue by fund, department and revenue source) in the revenue
+table, loaded by ``load_revenue`` under the same rules.
+
 This module is standard library only. ``scripts/build_snapshot.py`` is
 the command line around ``pull_rows`` and ``load_rows``; the tests use
 ``load_rows`` to build their fixture database, so the test database and
@@ -75,6 +79,45 @@ UPSTREAM_COLUMNS: List[Tuple[str, str]] = [
     (":id", "row_id"),
 ]
 
+# The "Revenue Data Detail" dataset: monthly revenue by fund, department
+# and revenue source, published alongside the payments and emptied with
+# them each July. About 350 rows a month.
+REVENUE_DATASET_ID = "y7di-q72w"
+REVENUE_RESOURCE_URL = f"https://{DATASET_DOMAIN}/resource/{REVENUE_DATASET_ID}"
+SOURCE_REVENUE = "revenue_soda"
+REVENUE_UPSTREAM_COLUMNS: List[Tuple[str, str]] = [
+    ("year", "portal_year"),
+    ("month", "month_name"),
+    ("fund", "fund"),
+    ("fund_name", "fund_name"),
+    ("dept", "dept_code"),
+    ("department_name", "department"),
+    ("revenue_type", "revenue_type"),
+    ("rev_source_type_name", "revenue_source"),
+    ("revenue", "amount"),
+]
+REVENUE_COLUMNS = [
+    "fiscal_year",
+    "month",
+    "year_month",
+    "department",
+    "dept_code",
+    "fund",
+    "fund_name",
+    "revenue_type",
+    "revenue_source",
+    "amount",
+    "amount_cents",
+    "portal_year",
+    "source",
+]
+_MONTHS = {
+    name: number
+    for number, name in enumerate(
+        "jan feb mar apr may jun jul aug sep oct nov dec".split(), start=1
+    )
+}
+
 DATE_COLUMNS = ("payment_date", "issue_date", "invoice_date")
 INT_COLUMNS = ("portal_fy", "portal_period")
 
@@ -131,6 +174,31 @@ CREATE TABLE IF NOT EXISTS snapshot_meta (
 CREATE TABLE IF NOT EXISTS snapshot_info (
     key TEXT PRIMARY KEY,
     value TEXT
+);
+CREATE TABLE IF NOT EXISTS revenue (
+    fiscal_year INTEGER NOT NULL,
+    month INTEGER NOT NULL,
+    year_month TEXT NOT NULL,
+    department TEXT,
+    dept_code TEXT,
+    fund TEXT,
+    fund_name TEXT,
+    revenue_type TEXT,
+    revenue_source TEXT,
+    amount REAL NOT NULL,
+    amount_cents INTEGER NOT NULL,
+    portal_year INTEGER,
+    source TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS revenue_meta (
+    fiscal_year INTEGER PRIMARY KEY,
+    row_count INTEGER NOT NULL,
+    net_cents INTEGER NOT NULL,
+    first_month TEXT NOT NULL,
+    last_month TEXT NOT NULL,
+    pulled_at TEXT NOT NULL,
+    upstream_last_modified TEXT,
+    source TEXT NOT NULL
 );
 """
 
@@ -222,6 +290,46 @@ def clean_row(raw: Dict[str, Any], source: str = SOURCE_SODA) -> Dict[str, Any]:
     return row
 
 
+def clean_revenue_row(
+    raw: Dict[str, Any], source: str = SOURCE_REVENUE
+) -> Dict[str, Any]:
+    """One revenue record (upstream column names) as a snapshot row.
+
+    Upstream gives a ``year`` and a month name ("Jul"). ``year`` is read
+    as the CALENDAR year of the month: July-October 2026 arrive as 2026,
+    which is calendar 2026 and fiscal 2027. The other reading (the
+    portal's own FY label, as on the payments) agrees for July-December
+    and differs from January on; ``load_revenue`` refuses a pull whose
+    years do not line up with the payments, so the first January load
+    settles which reading is right instead of mislabelling it.
+    """
+    row: Dict[str, Any] = {}
+    for upstream, column in REVENUE_UPSTREAM_COLUMNS:
+        value = raw.get(upstream)
+        if isinstance(value, str):
+            value = value.strip()
+        row[column] = value if value not in ("", None) else None
+    label = f"{row['portal_year']} {row['month_name']} {row['fund']}"
+    try:
+        calendar_year = int(float(row["portal_year"]))
+    except (TypeError, ValueError):
+        raise SnapshotError(f"Revenue row {label!r} has no usable year") from None
+    month = _MONTHS.get(str(row.pop("month_name") or "").lower()[:3])
+    if month is None:
+        raise SnapshotError(f"Revenue row {label!r} has no usable month")
+    if row["amount"] is None:
+        raise SnapshotError(f"Revenue row {label!r} has no amount")
+    cents = to_cents(str(row["amount"]))
+    row["amount_cents"] = cents
+    row["amount"] = cents / 100
+    row["portal_year"] = calendar_year
+    row["month"] = month
+    row["year_month"] = f"{calendar_year:04d}-{month:02d}"
+    row["fiscal_year"] = calendar_year + 1 if month >= 7 else calendar_year
+    row["source"] = source
+    return row
+
+
 # ── Upstream ───────────────────────────────────────────────────────────
 
 
@@ -275,9 +383,32 @@ def upstream_totals() -> Dict[str, Any]:
     }
 
 
-def pull_rows(page_size: int = 50000, pause_s: float = 1.0) -> Iterator[Dict[str, Any]]:
-    """Every row of the dataset, in upstream column names, by ``:id``."""
-    select = ",".join(name for name, _ in UPSTREAM_COLUMNS)
+def revenue_upstream_totals() -> Dict[str, Any]:
+    """Row count and net total in cents of the revenue dataset."""
+    query = "select count(*) as n, sum(revenue) as total"
+    url = f"{REVENUE_RESOURCE_URL}.json?" + urllib.parse.urlencode({"$query": query})
+    body, headers = _get(url, timeout=60.0)
+    record = json.loads(body)[0]
+    count = int(record.get("n") or 0)
+    return {
+        "count": count,
+        "total_cents": to_cents(record["total"]) if count else 0,
+        "last_modified": http_date_to_iso(headers.get("Last-Modified")),
+        "url": url,
+    }
+
+
+def pull_rows(
+    page_size: int = 50000,
+    pause_s: float = 1.0,
+    *,
+    resource_url: str = RESOURCE_URL,
+    columns: Optional[List[Tuple[str, str]]] = None,
+) -> Iterator[Dict[str, Any]]:
+    """Every row of a dataset, in upstream column names, by ``:id``.
+    The payments dataset unless ``resource_url`` and ``columns`` say
+    otherwise."""
+    select = ",".join(name for name, _ in (columns or UPSTREAM_COLUMNS))
     offset = 0
     while True:
         params = {
@@ -286,7 +417,7 @@ def pull_rows(page_size: int = 50000, pause_s: float = 1.0) -> Iterator[Dict[str
             "$limit": page_size,
             "$offset": offset,
         }
-        body, _ = _get(f"{RESOURCE_URL}.csv?" + urllib.parse.urlencode(params))
+        body, _ = _get(f"{resource_url}.csv?" + urllib.parse.urlencode(params))
         page = list(read_csv(body.decode("utf-8-sig")))
         yield from page
         if len(page) < page_size:
@@ -428,26 +559,172 @@ def load_rows(
     }
 
 
-def verify(conn: sqlite3.Connection) -> None:
-    """The per-year meta must describe the rows actually in the table."""
-    actual = {
-        year: (count, cents)
-        for year, count, cents in conn.execute(
-            "SELECT fiscal_year, COUNT(*), SUM(amount_cents) FROM payments "
-            "GROUP BY fiscal_year"
-        )
-    }
-    recorded = {
-        year: (count, cents)
-        for year, count, cents in conn.execute(
-            "SELECT fiscal_year, row_count, net_cents FROM snapshot_meta"
-        )
-    }
-    if actual != recorded:
+def load_revenue(
+    conn: sqlite3.Connection,
+    raw_rows: Iterable[Dict[str, Any]],
+    *,
+    pulled_at: Optional[str] = None,
+    upstream: Optional[Dict[str, Any]] = None,
+    source: str = SOURCE_REVENUE,
+    allow_shrink: bool = False,
+) -> Dict[str, Any]:
+    """Replace the revenue fiscal years present in ``raw_rows``; keep every
+    other. The same rules as ``load_rows``: an exact match with upstream
+    in count and cents, and no year replaced by under half of itself.
+
+    Every revenue fiscal year must be one the payments table holds. The
+    two datasets are published together for the current fiscal year, so
+    a revenue year with no payments year means ``year`` was read the
+    wrong way (see ``clean_revenue_row``), and nothing is loaded.
+    """
+    conn.executescript(SCHEMA)
+    conn.isolation_level = None
+    pulled_at = pulled_at or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    rows = [clean_revenue_row(raw, source) for raw in raw_rows]
+    if not rows:
         raise SnapshotError(
-            f"snapshot_meta does not match the payments table: "
-            f"meta={recorded} table={actual}"
+            "The revenue pull returned no rows. Nothing was changed: "
+            "upstream is empty or unreachable."
         )
+
+    keys = [
+        (r["year_month"], r["fund"], r["dept_code"], r["revenue_type"]) for r in rows
+    ]
+    if len(set(keys)) != len(keys):
+        raise SnapshotError(
+            "The revenue pull repeats a (month, fund, department, revenue "
+            "type) row: pages overlapped or the dataset changed shape."
+        )
+
+    total_cents = sum(r["amount_cents"] for r in rows)
+    if upstream is not None:
+        if len(rows) != upstream["count"]:
+            raise SnapshotError(
+                f"Loaded {len(rows):,} revenue rows but upstream reports "
+                f"{upstream['count']:,}. Nothing was changed."
+            )
+        if abs(total_cents - upstream["total_cents"]) > 1:
+            raise SnapshotError(
+                f"Loaded revenue net total {total_cents / 100:,.2f} but "
+                f"upstream reports {upstream['total_cents'] / 100:,.2f}. "
+                f"Nothing was changed."
+            )
+
+    by_year: Dict[int, List[Dict[str, Any]]] = {}
+    for row in rows:
+        by_year.setdefault(row["fiscal_year"], []).append(row)
+
+    payment_years = {
+        y for (y,) in conn.execute("SELECT fiscal_year FROM snapshot_meta")
+    }
+    stray = sorted(set(by_year) - payment_years)
+    if stray:
+        months = sorted({r["year_month"] for y in stray for r in by_year[y]})
+        raise SnapshotError(
+            f"Revenue rows for {', '.join(months)} map to fiscal year(s) "
+            f"{stray}, which the payments do not hold ({sorted(payment_years)}). "
+            f"The revenue 'year' column is read as the calendar year; it may "
+            f"be the portal's fiscal-year label instead. Check the months "
+            f"upstream, fix clean_revenue_row and SOURCE_NOTES.md, then "
+            f"rebuild. Nothing was changed."
+        )
+
+    try:
+        conn.execute("BEGIN")
+        for year, year_rows in sorted(by_year.items()):
+            held = conn.execute(
+                "SELECT COUNT(*) FROM revenue WHERE fiscal_year = ? AND source = ?",
+                (year, source),
+            ).fetchone()[0]
+            if held and len(year_rows) * 2 < held and not allow_shrink:
+                raise SnapshotError(
+                    f"FY{year} revenue: the pull has {len(year_rows):,} rows "
+                    f"but the snapshot already holds {held:,}. Refusing to "
+                    f"replace a year with less than half of itself; pass "
+                    f"--allow-shrink if upstream really removed them."
+                )
+            conn.execute(
+                "DELETE FROM revenue WHERE fiscal_year = ? AND source = ?",
+                (year, source),
+            )
+            placeholders = ",".join("?" for _ in REVENUE_COLUMNS)
+            conn.executemany(
+                f"INSERT INTO revenue ({','.join(REVENUE_COLUMNS)}) "
+                f"VALUES ({placeholders})",
+                [[r[c] for c in REVENUE_COLUMNS] for r in year_rows],
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO revenue_meta VALUES (?,?,?,?,?,?,?,?)",
+                (
+                    year,
+                    len(year_rows),
+                    sum(r["amount_cents"] for r in year_rows),
+                    min(r["year_month"] for r in year_rows),
+                    max(r["year_month"] for r in year_rows),
+                    pulled_at,
+                    (upstream or {}).get("last_modified"),
+                    source,
+                ),
+            )
+        info = {
+            "revenue_pulled_at": pulled_at,
+            "revenue_upstream_count": len(rows),
+            "revenue_upstream_total_cents": total_cents,
+            "revenue_upstream_last_modified": (upstream or {}).get("last_modified"),
+            "revenue_dataset": f"{DATASET_DOMAIN}/d/{REVENUE_DATASET_ID}",
+        }
+        for key, value in info.items():
+            conn.execute(
+                "INSERT OR REPLACE INTO snapshot_info VALUES (?, ?)",
+                (key, None if value is None else str(value)),
+            )
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+
+    verify(conn)
+    return {
+        "rows": len(rows),
+        "net_cents": total_cents,
+        "fiscal_years": sorted(by_year),
+        "pulled_at": pulled_at,
+    }
+
+
+def _has_table(conn: sqlite3.Connection, name: str) -> bool:
+    return (
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)
+        ).fetchone()
+        is not None
+    )
+
+
+def verify(conn: sqlite3.Connection) -> None:
+    """The per-year meta must describe the rows actually in each table."""
+    pairs = [("payments", "snapshot_meta")]
+    if _has_table(conn, "revenue_meta"):
+        pairs.append(("revenue", "revenue_meta"))
+    for table, meta in pairs:
+        actual = {
+            year: (count, cents)
+            for year, count, cents in conn.execute(
+                f"SELECT fiscal_year, COUNT(*), SUM(amount_cents) FROM {table} "
+                f"GROUP BY fiscal_year"
+            )
+        }
+        recorded = {
+            year: (count, cents)
+            for year, count, cents in conn.execute(
+                f"SELECT fiscal_year, row_count, net_cents FROM {meta}"
+            )
+        }
+        if actual != recorded:
+            raise SnapshotError(
+                f"{meta} does not match the {table} table: "
+                f"meta={recorded} table={actual}"
+            )
 
 
 def build(
@@ -457,8 +734,13 @@ def build(
     upstream: Optional[Dict[str, Any]] = None,
     pulled_at: Optional[str] = None,
     allow_shrink: bool = False,
+    revenue_rows: Optional[Iterable[Dict[str, Any]]] = None,
+    revenue_upstream: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Load into a copy of ``db_path`` and swap it in only on success."""
+    """Load into a copy of ``db_path`` and swap it in only on success.
+
+    ``revenue_rows``, when given, are loaded after the payments into the
+    same copy, so a failure of either leaves the snapshot unchanged."""
     db_path.parent.mkdir(parents=True, exist_ok=True)
     work = db_path.with_suffix(".building")
     if work.exists():
@@ -474,6 +756,14 @@ def build(
             pulled_at=pulled_at,
             allow_shrink=allow_shrink,
         )
+        if revenue_rows is not None:
+            result["revenue"] = load_revenue(
+                conn,
+                revenue_rows,
+                upstream=revenue_upstream,
+                pulled_at=pulled_at,
+                allow_shrink=allow_shrink,
+            )
         conn.execute("ANALYZE")
         conn.execute("VACUUM")
         conn.commit()
@@ -505,4 +795,13 @@ def read_meta(conn: sqlite3.Connection) -> Dict[str, Any]:
         for row in conn.execute("SELECT * FROM snapshot_meta ORDER BY fiscal_year")
     ]
     info = {key: value for key, value in conn.execute("SELECT * FROM snapshot_info")}
-    return {"years": years, "info": info}
+    # A snapshot built before revenue was added has no revenue tables.
+    revenue_years = (
+        [
+            dict(row)
+            for row in conn.execute("SELECT * FROM revenue_meta ORDER BY fiscal_year")
+        ]
+        if _has_table(conn, "revenue_meta")
+        else []
+    )
+    return {"years": years, "info": info, "revenue_years": revenue_years}

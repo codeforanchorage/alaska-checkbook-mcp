@@ -5,7 +5,13 @@ import sqlite3
 import pytest
 
 from plugins.alaska_checkbook import snapshot
-from tests.conftest import FY2026_ROWS, FY2027_ROWS, build_db, build_rows
+from tests.conftest import (
+    FY2026_ROWS,
+    FY2027_REVENUE,
+    FY2027_ROWS,
+    build_db,
+    build_rows,
+)
 
 FY2027_CENTS = 3033388391
 
@@ -148,3 +154,103 @@ class TestPrivacy:
         with pytest.raises(sqlite3.OperationalError):
             conn.execute("DELETE FROM payments")
         conn.close()
+
+
+class TestRevenue:
+    @pytest.mark.parametrize(
+        "year, month, fiscal_year, year_month",
+        [
+            ("2026", "Jul", 2027, "2026-07"),
+            ("2026", "Dec", 2027, "2026-12"),
+            ("2027", "Jan", 2027, "2027-01"),
+            ("2027", "June", 2027, "2027-06"),
+        ],
+    )
+    def test_year_is_read_as_the_calendar_year(
+        self, year, month, fiscal_year, year_month
+    ):
+        row = snapshot.clean_revenue_row(
+            {"year": year, "month": month, "revenue": "1.00"}
+        )
+        assert (row["fiscal_year"], row["year_month"]) == (fiscal_year, year_month)
+
+    def test_an_unreadable_month_fails(self):
+        with pytest.raises(snapshot.SnapshotError, match="no usable month"):
+            snapshot.clean_revenue_row({"year": "2026", "month": "Q3", "revenue": "1"})
+
+    def test_meta_matches_upstream(self, db_path):
+        conn = snapshot.connect_ro(db_path)
+        try:
+            (year,) = snapshot.read_meta(conn)["revenue_years"]
+        finally:
+            conn.close()
+        assert (year["row_count"], year["net_cents"]) == (6, 122067500)
+        assert (year["first_month"], year["last_month"]) == ("2026-07", "2026-10")
+
+    def _load(self, path, rows, **kwargs):
+        conn = snapshot.connect_rw(path)
+        try:
+            return snapshot.load_revenue(conn, rows, **kwargs)
+        finally:
+            conn.close()
+
+    def _held(self, path):
+        conn = snapshot.connect_ro(path)
+        try:
+            return snapshot.read_meta(conn)["revenue_years"]
+        finally:
+            conn.close()
+
+    def test_a_year_the_payments_do_not_hold_is_refused(self, db_path):
+        """If upstream's year is really an FY label, January arrives as
+        the wrong fiscal year: the load must stop, not mislabel it."""
+        before = self._held(db_path)
+        stray = [dict(FY2027_REVENUE[0], year="2027", month="Jul")]
+        with pytest.raises(snapshot.SnapshotError, match="calendar year"):
+            self._load(db_path, stray)
+        assert self._held(db_path) == before
+
+    def test_count_mismatch_fails_and_changes_nothing(self, db_path):
+        before = self._held(db_path)
+        with pytest.raises(snapshot.SnapshotError, match="upstream reports"):
+            self._load(
+                db_path,
+                FY2027_REVENUE,
+                upstream={"count": 7, "total_cents": 122067500},
+            )
+        assert self._held(db_path) == before
+
+    def test_a_repeated_row_fails(self, db_path):
+        with pytest.raises(snapshot.SnapshotError, match="repeats"):
+            self._load(db_path, FY2027_REVENUE + FY2027_REVENUE[:1])
+
+    def test_a_year_is_not_replaced_by_under_half_of_itself(self, db_path):
+        with pytest.raises(snapshot.SnapshotError, match="less than half"):
+            self._load(db_path, FY2027_REVENUE[:2])
+
+    def test_a_snapshot_built_before_revenue_reads_as_none(self, db_path):
+        conn = sqlite3.connect(db_path)
+        conn.execute("DROP TABLE revenue_meta")
+        conn.execute("DROP TABLE revenue")
+        conn.commit()
+        conn.close()
+        conn = snapshot.connect_ro(db_path)
+        try:
+            snapshot.verify(conn)
+            assert snapshot.read_meta(conn)["revenue_years"] == []
+        finally:
+            conn.close()
+
+    def test_a_failed_revenue_load_leaves_the_file_unchanged(self, tmp_path):
+        path = tmp_path / "s.sqlite"
+        snapshot.build(path, build_rows(FY2027_ROWS), revenue_rows=FY2027_REVENUE)
+        size = path.stat().st_size
+        with pytest.raises(snapshot.SnapshotError):
+            snapshot.build(
+                path,
+                build_rows(FY2027_ROWS),
+                revenue_rows=FY2027_REVENUE,
+                revenue_upstream={"count": 1, "total_cents": 0},
+            )
+        assert path.stat().st_size == size
+        assert not path.with_suffix(".building").exists()

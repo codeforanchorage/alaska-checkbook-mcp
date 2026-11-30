@@ -11,15 +11,19 @@ under data/raw/ as a gzipped CSV, so a year can be reloaded after
 upstream has dropped it. Back up the file for a closed fiscal year: once
 July comes it cannot be downloaded again.
 
+It also pulls the "Revenue Data Detail" dataset (monthly revenue by
+fund, department and revenue source) into the revenue table, by the
+same rules, and saves that raw pull beside the payments one.
+
 The build fails, and changes nothing, unless the rows loaded equal the
 upstream row count and the net totals agree to the cent, measured both
-before and after the pull.
+before and after the pull, for each dataset.
 
 --upload copies the raw pull and the finished snapshot to the private
 archive bucket with the AWS CLI, after the build has succeeded, and
 checks each object's size. Nothing is uploaded from a failed build.
 
-Requests are sequential and identified by User-Agent; about four in all.
+Requests are sequential and identified by User-Agent; about eight in all.
 """
 
 import argparse
@@ -47,12 +51,15 @@ class UploadError(Exception):
     """The build is fine; the copy to S3 is not."""
 
 
-def upload_targets(db: Path, raw: Path | None, pulled_at: str) -> list:
+def upload_targets(db: Path, raws, pulled_at: str) -> list:
     """(local file, key) pairs. Keys are dated, so nothing is overwritten
-    except by a second build on the same day."""
-    targets = []
-    if raw is not None:
-        targets.append((raw, f"raw/{raw.name}"))
+    except by a second build on the same day. ``raws`` is the raw pulls
+    saved by this build (one path, a list, or None)."""
+    if raws is None:
+        raws = []
+    elif isinstance(raws, Path):
+        raws = [raws]
+    targets = [(raw, f"raw/{raw.name}") for raw in raws]
     targets.append((db, f"snapshot/{db.stem}_{pulled_at[:10]}{db.suffix}"))
     return targets
 
@@ -106,6 +113,36 @@ def _save_raw(rows, pulled_at: str) -> Path:
     return path
 
 
+def _save_raw_revenue(rows, pulled_at: str) -> Path:
+    RAW_DIR.mkdir(parents=True, exist_ok=True)
+    years = sorted({snapshot.clean_revenue_row(r)["fiscal_year"] for r in rows})
+    label = "-".join(f"fy{y}" for y in years)
+    path = RAW_DIR / f"revenue_detail_{label}_{pulled_at[:10]}.csv.gz"
+    columns = [name for name, _ in snapshot.REVENUE_UPSTREAM_COLUMNS]
+    with gzip.open(path, "wt", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, columns, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(rows)
+    return path
+
+
+def _pull_stable(totals, pull, what: str):
+    """Pull a dataset, measuring it before and after; refuse if it moved."""
+    before = totals()
+    rows = list(pull())
+    after = totals()
+    if (before["count"], before["total_cents"]) != (
+        after["count"],
+        after["total_cents"],
+    ):
+        raise snapshot.SnapshotError(
+            f"Upstream {what} changed while it was being pulled "
+            f"({before['count']:,} rows before, {after['count']:,} after). "
+            f"Nothing was changed; run the build again."
+        )
+    return rows, after
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--db", type=Path, default=DEFAULT_DB)
@@ -113,7 +150,13 @@ def main() -> int:
         "--from-csv",
         type=Path,
         help="Load a saved raw pull instead of calling upstream "
-        "(no upstream count to check against).",
+        "(no upstream count to check against). Revenue is left as held "
+        "unless --revenue-from-csv is also given.",
+    )
+    parser.add_argument(
+        "--revenue-from-csv",
+        type=Path,
+        help="With --from-csv: also reload revenue from a saved raw pull.",
     )
     parser.add_argument(
         "--allow-shrink",
@@ -132,7 +175,10 @@ def main() -> int:
         help=f"Archive bucket for --upload (default {DEFAULT_BUCKET}).",
     )
     args = parser.parse_args()
-    raw_path = None
+    if args.revenue_from_csv and not args.from_csv:
+        parser.error("--revenue-from-csv goes with --from-csv")
+    raw_paths = []
+    revenue_rows = revenue_upstream = None
     pulled_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     try:
@@ -141,28 +187,42 @@ def main() -> int:
                 rows = list(snapshot.read_csv(handle.read()))
             upstream = None
             print(f"Read {len(rows):,} rows from {args.from_csv}")
-        else:
-            before = snapshot.upstream_totals()
-            print(
-                f"Upstream: {before['count']:,} rows, net "
-                f"${before['total_cents'] / 100:,.2f}, "
-                f"{before['min_date']} to {before['max_date']}, "
-                f"last modified {before['last_modified']}"
-            )
-            rows = list(snapshot.pull_rows())
-            after = snapshot.upstream_totals()
-            if (before["count"], before["total_cents"]) != (
-                after["count"],
-                after["total_cents"],
-            ):
-                raise snapshot.SnapshotError(
-                    "Upstream changed while it was being pulled "
-                    f"({before['count']:,} rows before, {after['count']:,} "
-                    "after). Nothing was changed; run the build again."
+            if args.revenue_from_csv:
+                with _open_text(args.revenue_from_csv) as handle:
+                    revenue_rows = list(snapshot.read_csv(handle.read()))
+                print(
+                    f"Read {len(revenue_rows):,} revenue rows from "
+                    f"{args.revenue_from_csv}"
                 )
-            upstream = after
-            raw_path = _save_raw(rows, pulled_at)
-            print(f"Raw pull saved: {raw_path}")
+        else:
+            rows, upstream = _pull_stable(
+                snapshot.upstream_totals, snapshot.pull_rows, "payments"
+            )
+            print(
+                f"Upstream payments: {upstream['count']:,} rows, net "
+                f"${upstream['total_cents'] / 100:,.2f}, "
+                f"{upstream['min_date']} to {upstream['max_date']}, "
+                f"last modified {upstream['last_modified']}"
+            )
+            revenue_rows, revenue_upstream = _pull_stable(
+                snapshot.revenue_upstream_totals,
+                lambda: snapshot.pull_rows(
+                    resource_url=snapshot.REVENUE_RESOURCE_URL,
+                    columns=snapshot.REVENUE_UPSTREAM_COLUMNS,
+                ),
+                "revenue",
+            )
+            print(
+                f"Upstream revenue: {revenue_upstream['count']:,} rows, net "
+                f"${revenue_upstream['total_cents'] / 100:,.2f}, last modified "
+                f"{revenue_upstream['last_modified']}"
+            )
+            raw_paths = [
+                _save_raw(rows, pulled_at),
+                _save_raw_revenue(revenue_rows, pulled_at),
+            ]
+            for path in raw_paths:
+                print(f"Raw pull saved: {path}")
 
         result = snapshot.build(
             args.db,
@@ -170,6 +230,8 @@ def main() -> int:
             upstream=upstream,
             pulled_at=pulled_at,
             allow_shrink=args.allow_shrink,
+            revenue_rows=revenue_rows,
+            revenue_upstream=revenue_upstream,
         )
     except snapshot.SnapshotError as exc:
         print(f"BUILD FAILED: {exc}", file=sys.stderr)
@@ -179,19 +241,32 @@ def main() -> int:
         f"Loaded {result['rows']:,} rows, net ${result['net_cents'] / 100:,.2f}, "
         f"fiscal years {result['fiscal_years']}"
     )
+    if "revenue" in result:
+        rev = result["revenue"]
+        print(
+            f"Loaded {rev['rows']:,} revenue rows, net "
+            f"${rev['net_cents'] / 100:,.2f}, fiscal years {rev['fiscal_years']}"
+        )
     conn = snapshot.connect_ro(args.db)
-    for year in snapshot.read_meta(conn)["years"]:
+    meta = snapshot.read_meta(conn)
+    conn.close()
+    for year in meta["years"]:
         print(
             f"  FY{year['fiscal_year']}: {year['row_count']:,} rows, net "
             f"${year['net_cents'] / 100:,.2f}, {year['min_date']} to "
             f"{year['max_date']}, pulled {year['pulled_at']}"
         )
-    conn.close()
+    for year in meta["revenue_years"]:
+        print(
+            f"  FY{year['fiscal_year']} revenue: {year['row_count']:,} rows, net "
+            f"${year['net_cents'] / 100:,.2f}, {year['first_month']} to "
+            f"{year['last_month']}, pulled {year['pulled_at']}"
+        )
     print(f"Snapshot: {args.db} ({args.db.stat().st_size / 1e6:.1f} MB)")
 
     if args.upload:
         try:
-            targets = upload_targets(args.db, raw_path, pulled_at)
+            targets = upload_targets(args.db, raw_paths, pulled_at)
             for url, size in upload(targets, args.bucket):
                 print(f"Uploaded: {url} ({size / 1e6:.1f} MB)")
         except UploadError as exc:

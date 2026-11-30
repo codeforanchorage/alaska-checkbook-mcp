@@ -39,6 +39,12 @@ def main() -> int:
             f"${year['net_cents'] / 100:,.2f}, {year['min_date']} to "
             f"{year['max_date']}, pulled {year['pulled_at']}"
         )
+    for year in meta["revenue_years"]:
+        print(
+            f"  FY{year['fiscal_year']} revenue: {year['row_count']:,} rows, "
+            f"net ${year['net_cents'] / 100:,.2f}, {year['first_month']} to "
+            f"{year['last_month']}"
+        )
     return 0
 
 

@@ -133,6 +133,67 @@ FY2026_ROWS = [
 ]
 
 
+def revenue_row(year, month, fund, dept, revenue_type, source, amount):
+    """One record shaped like the upstream revenue dataset."""
+    return {
+        "year": year,
+        "month": month,
+        "fund": fund[0],
+        "fund_name": fund[1],
+        "dept": dept[0],
+        "department_name": dept[1],
+        "revenue_type": revenue_type,
+        "rev_source_type_name": source,
+        "revenue": amount,
+    }
+
+
+GENERAL_FUND = ("1004", "General Fund")
+REVENUE_DEPT = ("4", "Revenue")
+ADMIN_DEPT = ("2", "Administration")
+# FY2027 revenue, July to October 2026 (upstream labels them 2026).
+FY2027_REVENUE = [
+    revenue_row(
+        "2026", "Jul", GENERAL_FUND, REVENUE_DEPT, "FUND", "FUND ONLY", "1000000.00"
+    ),
+    revenue_row(
+        "2026", "Jul", GENERAL_FUND, ADMIN_DEPT, "5002", "Federal Receipts", "250000.50"
+    ),
+    revenue_row(
+        "2026",
+        "Aug",
+        GENERAL_FUND,
+        ("1", "Office of the Governor"),
+        "6004",
+        "General Fund Receipts",
+        "20675.01",
+    ),
+    revenue_row(
+        "2026",
+        "Aug",
+        ("3380", "PERS DB Pension"),
+        REVENUE_DEPT,
+        "FUND",
+        "FUND ONLY",
+        "-400000.00",
+    ),
+    revenue_row(
+        "2026",
+        "Sep",
+        ("1050", "Permanent Fund Dividend Fund"),
+        ADMIN_DEPT,
+        "FUND",
+        "FUND ONLY",
+        "300000.00",
+    ),
+    revenue_row(
+        "2026", "Oct", GENERAL_FUND, ADMIN_DEPT, "5002", "Federal Receipts", "49999.49"
+    ),
+]
+FY2027_REVENUE_NET = 1220675.00
+FY2027_FUND_ONLY_NET = 900000.00
+
+
 def build_rows(specs):
     return [upstream_row(d, v, a, **kw) for d, v, a, kw in specs]
 
@@ -167,6 +228,20 @@ def db_path(tmp_path):
             "last_modified": "Mon, 09 Nov 2026 19:35:29 GMT",
         },
     )
+    conn = snapshot.connect_rw(path)
+    try:
+        snapshot.load_revenue(
+            conn,
+            FY2027_REVENUE,
+            pulled_at="2026-11-29T17:00:00Z",
+            upstream={
+                "count": len(FY2027_REVENUE),
+                "total_cents": 122067500,
+                "last_modified": "Mon, 09 Nov 2026 19:30:00 GMT",
+            },
+        )
+    finally:
+        conn.close()
     return path
 
 

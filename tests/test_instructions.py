@@ -45,6 +45,8 @@ class TestInstructions:
             "Anchorage Municipal Checkbook server",
             "AS 37.05.210",
             "Alaska Legislature server",
+            "NOT total state revenue",
+            "FUND ONLY",
         ],
     )
     def test_states_each_trap_and_route(self, phrase):
@@ -99,6 +101,13 @@ class TestInstructionsMatchTheSnapshot:
         assert f"through {meta['years'][-1]['max_date']}" in " ".join(
             INSTRUCTIONS.split()
         )
+
+    def test_revenue_months_held(self, meta):
+        label = AlaskaCheckbookPlugin._month_label
+        revenue = meta["revenue_years"]
+        assert revenue, "the snapshot holds no revenue"
+        span = f"from {label(revenue[0]['first_month'])} through {label(revenue[-1]['last_month'])}"
+        assert span in " ".join(INSTRUCTIONS.split())
 
     def test_aggregate_share_is_about_right(self, meta):
         conn = snapshot.connect_ro(SNAPSHOT)

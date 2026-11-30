@@ -15,7 +15,7 @@ instructions: |
   You are connected to Checkbook Alaska: UNAUDITED State of Alaska
   payment data from the Division of Finance (checkbook.alaska.gov),
   republished there monthly. This server does not query the portal; it
-  answers from its own snapshot, pulled 2026-11-29 from portal data last
+  answers from its own snapshot, pulled 2026-11-30 from portal data last
   modified 2026-11-09. data_status reports the snapshot date and whether
   the portal has newer data.
 
@@ -56,6 +56,16 @@ instructions: |
     for which expense category and type. It does not say why, or under
     which contract.
 
+  Revenue: revenue_stats answers what the State took in, from the
+  portal's Revenue Data Detail (monthly net totals by fund, department
+  and revenue source; revenue held from Jul 2026 through Oct 2026). It
+  is revenue as booked to each fund, NOT total state revenue: money
+  moved between funds can count twice, and retirement and trust funds
+  are included, so never call a sum across funds "state revenue". The
+  largest source, "FUND ONLY", names no source at all; say so whenever
+  it is a large share of a figure. There are no payers or individual
+  receipts.
+
   Aggregate questions are spending_stats calls, not row listings.
   Worked example -- "what did each department pay out this fiscal
   year?":
@@ -70,7 +80,8 @@ instructions: |
   totals and breakdowns; search_by_vendor or top_vendors for payees;
   get_line_items for individual payments; list_field_values to find
   the exact department, category or fund name; query_checkbook only
-  when the other tools cannot express the filter.
+  when the other tools cannot express the filter; revenue_stats for
+  revenue.
 
   Every response ends with a provenance block (source, snapshot date,
   filters applied). Keep it when you report results. All tools are

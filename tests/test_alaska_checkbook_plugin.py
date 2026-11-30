@@ -13,7 +13,7 @@ import jsonschema
 import pytest
 
 from plugins.alaska_checkbook import plugin as checkbook
-from tests.conftest import build_db
+from tests.conftest import FY2027_FUND_ONLY_NET, FY2027_REVENUE_NET, build_db
 
 FY2027_NET = 30333883.91
 FY2026_NET = 100300.00
@@ -263,7 +263,7 @@ class TestRawWhere:
         with pytest.raises(checkbook.ToolInputError, match="refused by the database"):
             plugin._run_guarded(f"SELECT COUNT(*) FROM payments WHERE ({where})")
 
-    @pytest.mark.parametrize("table", ["snapshot_info", "sqlite_master"])
+    @pytest.mark.parametrize("table", ["snapshot_info", "sqlite_master", "revenue"])
     def test_the_authorizer_denies_other_tables(self, plugin, table):
         with pytest.raises(checkbook.ToolInputError):
             plugin._run_guarded(f"SELECT COUNT(*) FROM {table}")
@@ -444,6 +444,10 @@ class TestEveryResponse:
         ("list_field_values", {"field": "fund"}),
         ("query_checkbook", {"where": "amount < 0"}),
         ("query_checkbook", {"where": "amount > 1000000000000"}),
+        ("revenue_stats", {}),
+        ("revenue_stats", {"group_by": ["fund", "month"], "order": "group"}),
+        ("revenue_stats", {"fiscal_year": 2026}),
+        ("revenue_stats", {"month": 12}),
     ]
 
     @pytest.mark.parametrize("tool, arguments", CALLS)
@@ -472,6 +476,7 @@ class TestEveryResponse:
             "get_line_items",
             "list_field_values",
             "query_checkbook",
+            "revenue_stats",
         ]
         for tool in tools:
             assert tool.annotations["readOnlyHint"] is True
@@ -551,3 +556,106 @@ class TestStartup:
             {"enabled": True, "snapshot_path": str(db_path), "service_url": "x"}
         )
         assert asyncio.run(instance.initialize()) is False
+
+
+class TestRevenue:
+    def test_total_is_the_net_of_every_row(self, call):
+        data = call("revenue_stats").structured_content
+        assert data["total_matching"] == {
+            "rows": 6,
+            "net_total": FY2027_REVENUE_NET,
+            "fund_only_net_total": FY2027_FUND_ONLY_NET,
+        }
+
+    def test_every_answer_says_it_is_not_total_state_revenue(self, call):
+        result = call("revenue_stats", exclude_fund_only=True)
+        assert "REVENUE_COUNTED_BY_FUND" in codes(result)
+        assert "NOT total state revenue" in text_of(result)
+
+    def test_fund_only_share_is_stated(self, call):
+        result = call("revenue_stats")
+        assert "REVENUE_SOURCE_NOT_NAMED" in codes(result)
+        assert "74% of this net total ($900,000.00)" in text_of(result)
+
+    def test_exclude_fund_only_leaves_named_sources(self, call):
+        result = call("revenue_stats", exclude_fund_only=True)
+        assert result.structured_content["total_matching"]["net_total"] == 320675.00
+        assert "REVENUE_SOURCE_NOT_NAMED" not in codes(result)
+        assert result.structured_content["filters"] == {"exclude_fund_only": True}
+
+    def test_sources_sum_to_the_total(self, call):
+        data = call("revenue_stats", group_by=["revenue_source"]).structured_content
+        by_source = {g["revenue_source"]: g["net_total"] for g in data["groups"]}
+        assert by_source == {
+            "FUND ONLY": 900000.00,
+            "Federal Receipts": 299999.99,
+            "General Fund Receipts": 20675.01,
+        }
+        assert round(sum(by_source.values()), 2) == FY2027_REVENUE_NET
+
+    def test_fund_is_shown_with_its_name(self, call):
+        data = call("revenue_stats", group_by=["fund"]).structured_content
+        assert {"fund": "3380", "fund_name": "PERS DB Pension"}.items() <= next(
+            g for g in data["groups"] if g["fund"] == "3380"
+        ).items()
+
+    def test_month_filter_and_order_by_group(self, call):
+        data = call(
+            "revenue_stats", group_by=["year_month"], order="group"
+        ).structured_content
+        assert [g["year_month"] for g in data["groups"]] == [
+            "2026-07",
+            "2026-08",
+            "2026-09",
+            "2026-10",
+        ]
+        july = call("revenue_stats", month=7).structured_content
+        assert july["total_matching"]["rows"] == 2
+
+    def test_the_partial_year_is_flagged_by_month(self, call):
+        result = call("revenue_stats", fiscal_year=2027)
+        assert "PARTIAL_YEAR" in codes(result)
+        assert "Jul 2026 through Oct 2026" in text_of(result)
+
+    def test_a_year_with_payments_but_no_revenue_is_not_published(self, call):
+        """FY2026 payments are held; FY2026 revenue is not."""
+        result = call("revenue_stats", fiscal_year=2026)
+        assert result.structured_content["status"] == "year_not_published"
+        assert "REVENUE IS NOT PUBLISHED HERE" in text_of(result)
+        assert "not zero revenue" in text_of(result)
+
+    def test_a_misspelled_source_gets_the_closest_names(self, call):
+        result = call("revenue_stats", revenue_source="Federal Reciepts")
+        assert not result.success
+        assert "Did you mean 'Federal Receipts'" in result.error_message
+
+    def test_a_substring_matching_several_sources_says_so(self, call):
+        result = call("revenue_stats", revenue_source="receipts")
+        assert "SUBSTRING_MATCH" in codes(result)
+        assert result.structured_content["total_matching"]["net_total"] == 320675.00
+
+    def test_the_footer_cites_the_revenue_dataset(self, call):
+        text = text_of(call("revenue_stats"))
+        assert "/d/y7di-q72w" in text
+        assert "holds revenue for FY2027 (partial" in text
+
+    def test_data_status_lists_revenue(self, call):
+        result = call("data_status")
+        assert "Revenue held" in text_of(result)
+        (year,) = result.structured_content["snapshot"]["revenue_fiscal_years"]
+        assert year["fiscal_year"] == 2027 and year["partial"] is True
+
+    def test_a_snapshot_without_revenue_says_so(self, tmp_path):
+        from tests.conftest import FY2027_ROWS
+
+        path = build_db(tmp_path / "payments_only.sqlite", FY2027_ROWS)
+        instance = checkbook.AlaskaCheckbookPlugin(
+            {"enabled": True, "snapshot_path": str(path)}
+        )
+        assert asyncio.run(instance.initialize())
+        try:
+            result = asyncio.run(instance.execute_tool("revenue_stats", {}))
+        finally:
+            asyncio.run(instance.shutdown())
+        assert codes(result) == ["REVENUE_NOT_LOADED"]
+        assert "not zero revenue" in text_of(result)
