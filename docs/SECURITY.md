@@ -26,7 +26,7 @@ read this before changing anything in `plugins/alaska_checkbook/`,
 - **Realistic risks:**
   1. Denial of wallet (Lambda invocations). There is no upstream to
      spam: tools read a local file, and the one outbound request
-     (`data_status`) is cached for ten minutes per container.
+     (`data_status`) is cached for six hours per container (a failed check for one minute).
   2. Query abuse through the `query_checkbook` escape hatch, the one
      tool that accepts a caller-authored WHERE clause.
   3. **Misinformation.** The highest-impact failure of a read-only

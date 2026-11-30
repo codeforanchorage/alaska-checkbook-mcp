@@ -24,7 +24,9 @@ snapshot with what the portal serves now.
 """
 
 import difflib
+import json
 import logging
+import math
 import re
 import sqlite3
 import time
@@ -203,7 +205,10 @@ MONTH_NAMES = (
 # The live comparison is cached at module level so a warm Lambda
 # container asks the portal at most once per lifetime of the cache,
 # however many data_status calls arrive.
-LIVE_CHECK_TTL_S = 600.0
+# The portal republishes monthly and takes 3.5 to 4.5 seconds to answer
+# even a bare count, so checking more often buys nothing but billed time.
+LIVE_CHECK_TTL_S = 6 * 3600.0
+LIVE_CHECK_FAILURE_TTL_S = 60.0
 _LIVE_CHECK: Dict[str, Any] = {}
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -230,6 +235,7 @@ class AlaskaCheckbookPlugin(MCPPlugin):
     MAX_GROUPS = 200
     MAX_VALUES = 500
     MAX_VENDORS = 100
+    MAX_OFFSET = 1_000_000_000
     # Hard cap on the text of one response. Rows are dropped from the
     # end, with a TRUNCATED caveat, until the text fits.
     MAX_RESPONSE_CHARS = 80_000
@@ -496,9 +502,14 @@ class AlaskaCheckbookPlugin(MCPPlugin):
         if isinstance(raw, bool):
             raise ToolInputError(f"{name} must be a number (got {raw!r})")
         try:
-            return float(str(raw).replace(",", "").replace("$", ""))
+            number = float(str(raw).replace(",", "").replace("$", ""))
         except (TypeError, ValueError) as exc:
             raise ToolInputError(f"{name} must be a number (got {raw!r})") from exc
+        # NaN binds as NULL and matches nothing, which would read as "no
+        # rows matched" rather than as the caller's mistake.
+        if not math.isfinite(number):
+            raise ToolInputError(f"{name} must be a finite number (got {raw!r})")
+        return number
 
     def _clamp_limit(
         self, args: Dict[str, Any], default: int, maximum: int
@@ -761,13 +772,23 @@ class AlaskaCheckbookPlugin(MCPPlugin):
         count: int,
         caveats: List[Dict[str, Any]],
         total: int,
+        measure: Any = None,
     ) -> Tuple[str, int]:
-        """Render ``count`` rows, dropping from the end until the text
-        fits MAX_RESPONSE_CHARS. ``build(n, caveats)`` returns the text."""
+        """Render ``count`` rows, dropping from the end until the response
+        fits. ``build(n, caveats)`` returns the text; ``measure(n,
+        caveats)``, when given, returns the size of the structured half as
+        serialized JSON. EACH half must fit MAX_RESPONSE_CHARS: the
+        structured half repeats every row and is the larger of the two."""
+
+        def size(text: str, n: int, cavs: List[Dict[str, Any]]) -> int:
+            return max(len(text), measure(n, cavs) if measure else 0)
+
         shown = count
         text = build(shown, caveats)
-        while len(text) > self.MAX_RESPONSE_CHARS and shown > 1:
-            shown = max(1, int(shown * self.MAX_RESPONSE_CHARS / len(text) * 0.9))
+        current = size(text, shown, caveats)
+        extra = caveats
+        while current > self.MAX_RESPONSE_CHARS and shown > 1:
+            shown = max(1, int(shown * self.MAX_RESPONSE_CHARS / current * 0.9))
             extra = caveats + [
                 self._caveat(
                     CAVEAT_TRUNCATED,
@@ -778,8 +799,11 @@ class AlaskaCheckbookPlugin(MCPPlugin):
                 )
             ]
             text = build(shown, extra)
-            if len(text) <= self.MAX_RESPONSE_CHARS:
-                caveats[:] = extra
+            current = size(text, shown, extra)
+        # The text was rendered with the TRUNCATED note whenever rows were
+        # dropped, even if one row still does not fit; the structured
+        # caveats must say the same.
+        caveats[:] = extra
         return text, shown
 
     def _structured(
@@ -857,15 +881,20 @@ class AlaskaCheckbookPlugin(MCPPlugin):
 
     async def _live_check(self) -> Dict[str, Any]:
         now = time.monotonic()
-        if _LIVE_CHECK and now - _LIVE_CHECK["at"] < LIVE_CHECK_TTL_S:
+        if _LIVE_CHECK and now - _LIVE_CHECK["at"] < _LIVE_CHECK["ttl"]:
             return _LIVE_CHECK["result"]
         try:
             result: Dict[str, Any] = {"ok": True, **await self._fetch_upstream_totals()}
         except Exception as e:
             logger.warning(f"Live check against the portal failed: {e}")
-            return {"ok": False, "error": type(e).__name__}
+            # A failure is remembered briefly too: an unreachable portal
+            # otherwise costs every data_status call the full
+            # live_check_timeout of billed Lambda time.
+            failed = {"ok": False, "error": type(e).__name__}
+            _LIVE_CHECK.update(at=now, ttl=LIVE_CHECK_FAILURE_TTL_S, result=failed)
+            return failed
         result["checked_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        _LIVE_CHECK.update(at=now, result=result)
+        _LIVE_CHECK.update(at=now, ttl=LIVE_CHECK_TTL_S, result=result)
         return result
 
     async def _data_status(self, args: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
@@ -1448,10 +1477,14 @@ class AlaskaCheckbookPlugin(MCPPlugin):
         caveats: List[Dict[str, Any]],
         year: Optional[int],
     ) -> Tuple[str, Dict[str, Any]]:
+        raw_fields = args.get("fields")
+        if isinstance(raw_fields, list):
+            # Clients often send a list where the schema says a string.
+            raw_fields = ",".join(str(f) for f in raw_fields)
         fields = (
-            FieldListValidator.validate(args["fields"], FIELDS)
-            if args.get("fields") not in (None, "", "*")
-            else list(FIELDS if args.get("fields") == "*" else DEFAULT_ROW_FIELDS)
+            FieldListValidator.validate(raw_fields, FIELDS)
+            if raw_fields not in (None, "", "*")
+            else list(FIELDS if raw_fields == "*" else DEFAULT_ROW_FIELDS)
         )
         order_by = OrderByValidator.validate(
             args.get("order_by") or "payment_date DESC, amount DESC", FIELDS
@@ -1459,6 +1492,12 @@ class AlaskaCheckbookPlugin(MCPPlugin):
         limit, requested = self._clamp_limit(args, 25, self.MAX_ROWS)
         clamp = self._clamp_caveat(limit, requested, self.MAX_ROWS)
         offset = max(0, self._int_arg(args, "offset", 0))
+        if offset > self.MAX_OFFSET:
+            # SQLite cannot bind an integer past 2**63; refuse it as the
+            # caller's error instead of failing as a server fault.
+            raise ToolInputError(
+                f"offset must be between 0 and {self.MAX_OFFSET:,} (got {offset})"
+            )
         run = self._run_guarded if guarded else self._q
 
         total_rows, total_cents = run(
@@ -1529,17 +1568,23 @@ class AlaskaCheckbookPlugin(MCPPlugin):
             )
             return self._compose(head, body, cavs, applied, extra)
 
-        text, shown = self._fit(render, len(records), caveats, total_rows)
-        return text, self._structured(
-            applied,
-            caveats,
-            total_matching={"rows": total_rows, "net_total": total_cents / 100},
-            fields=fields,
-            order_by=order_by,
-            limit=limit,
-            offset=offset,
-            rows=records[:shown],
-        )
+        def structured(n: int, cavs: List[Dict[str, Any]]) -> Dict[str, Any]:
+            return self._structured(
+                applied,
+                cavs,
+                total_matching={"rows": total_rows, "net_total": total_cents / 100},
+                fields=fields,
+                order_by=order_by,
+                limit=limit,
+                offset=offset,
+                rows=records[:n],
+            )
+
+        def measure(n: int, cavs: List[Dict[str, Any]]) -> int:
+            return len(json.dumps(structured(n, cavs), default=str))
+
+        text, shown = self._fit(render, len(records), caveats, total_rows, measure)
+        return text, structured(shown, caveats)
 
     async def _get_line_items(self, args: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
         where, params, applied, caveats, year = self._filters(

@@ -17,7 +17,7 @@ From a SQLite snapshot (`data/alaska_checkbook.sqlite`), not from the portal.
 | Archive | A build replaces only the fiscal years present in the pull. A year the portal has stopped serving is kept. A year is never replaced by a pull with under half its rows unless `--allow-shrink` is passed. |
 | Raw copy | Each pull is saved to `data/raw/` as gzipped CSV. Back it up: `data/` is not in git. |
 | Delivery | The file is packaged inside the Lambda. Refresh = rebuild and redeploy. |
-| Live requests | One, by `data_status`, cached ten minutes per container. |
+| Live requests | One, by `data_status`, cached six hours per container (a failed check, one minute). |
 
 The file is about 40 MB for four months of data, so a full fiscal year is
 about 120 MB (roughly 20 MB zipped). Lambda's limits are 50 MB for a directly

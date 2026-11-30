@@ -295,6 +295,25 @@ class TestLineItems:
         second = call("get_line_items", limit=2, offset=2).structured_content["rows"]
         assert first != second
 
+    def test_a_huge_offset_is_a_caller_error(self, call, caplog):
+        # Past 2**63 SQLite cannot bind it; that must not log as a fault.
+        result = call("get_line_items", offset=10**30)
+        assert not result.success
+        assert "offset must be between" in result.error_message
+        assert not [r for r in caplog.records if r.levelname == "ERROR"]
+
+    @pytest.mark.parametrize("value", ["nan", "inf", "-inf"])
+    def test_a_non_finite_amount_is_refused(self, call, value):
+        result = call("get_line_items", min_amount=value)
+        assert not result.success
+        assert "finite" in result.error_message
+
+    def test_fields_may_be_a_list(self, call):
+        result = call(
+            "get_line_items", fields=["vendor", "amount"], order_by="amount DESC"
+        )
+        assert result.structured_content["fields"] == ["vendor", "amount"]
+
 
 class TestFieldValues:
     def test_lists_exact_names(self, call):
@@ -371,6 +390,22 @@ class TestDataStatus:
         call("data_status")
         call("data_status")
         assert len(calls) == 1
+
+    def test_a_failed_live_check_is_remembered_briefly(self, plugin, call):
+        calls = []
+
+        async def down():
+            calls.append(1)
+            raise TimeoutError("portal down")
+
+        plugin._fetch_upstream_totals = down
+        call("data_status")
+        call("data_status")
+        assert len(calls) == 1
+        # ...but only for the short failure TTL, not the full one.
+        checkbook._LIVE_CHECK["at"] -= checkbook.LIVE_CHECK_FAILURE_TTL_S + 1
+        call("data_status")
+        assert len(calls) == 2
 
 
 class TestEveryResponse:
@@ -454,9 +489,19 @@ class TestLimits:
         assert 0 < shown < 200
         table = [line for line in text.splitlines() if line.startswith("2027 | ")]
         assert len(table) == shown
+        # The structured half repeats every row; it is capped too.
         size = len(json.dumps(result.structured_content))
-        assert size < 3 * instance.MAX_RESPONSE_CHARS
+        assert size <= instance.MAX_RESPONSE_CHARS
+        for caveat in result.structured_content["caveats"]:
+            assert caveat["message"] in text
         asyncio.run(instance.shutdown())
+
+    def test_a_row_too_big_for_the_cap_still_says_truncated(self, call, plugin):
+        plugin.MAX_RESPONSE_CHARS = 500
+        result = call("get_line_items", fields="*", limit=5)
+        assert len(result.structured_content["rows"]) == 1
+        assert "TRUNCATED" in codes(result)
+        assert "TRUNCATED to 1 of" in text_of(result)
 
     def test_a_runaway_query_is_stopped(self, plugin):
         plugin._deadline = time.monotonic() - 1
