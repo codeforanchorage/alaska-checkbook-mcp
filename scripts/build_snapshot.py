@@ -2,6 +2,7 @@
 
     python scripts/build_snapshot.py                 # pull upstream
     python scripts/build_snapshot.py --from-csv data/raw/<file>.csv.gz
+    python scripts/build_snapshot.py --upload        # pull, then back up to S3
 
 Pulls the whole "Expense Details Updated" dataset (one fiscal year, the
 only one the portal publishes), replaces that fiscal year in the
@@ -14,12 +15,19 @@ The build fails, and changes nothing, unless the rows loaded equal the
 upstream row count and the net totals agree to the cent, measured both
 before and after the pull.
 
+--upload copies the raw pull and the finished snapshot to the private
+archive bucket with the AWS CLI, after the build has succeeded, and
+checks each object's size. Nothing is uploaded from a failed build.
+
 Requests are sequential and identified by User-Agent; about four in all.
 """
 
 import argparse
 import csv
 import gzip
+import json
+import shutil
+import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -32,6 +40,51 @@ from plugins.alaska_checkbook import snapshot  # noqa: E402
 
 DEFAULT_DB = ROOT / "data" / "alaska_checkbook.sqlite"
 RAW_DIR = ROOT / "data" / "raw"
+DEFAULT_BUCKET = "alaska-checkbook-opencontext-data"
+
+
+class UploadError(Exception):
+    """The build is fine; the copy to S3 is not."""
+
+
+def upload_targets(db: Path, raw: Path | None, pulled_at: str) -> list:
+    """(local file, key) pairs. Keys are dated, so nothing is overwritten
+    except by a second build on the same day."""
+    targets = []
+    if raw is not None:
+        targets.append((raw, f"raw/{raw.name}"))
+    targets.append((db, f"snapshot/{db.stem}_{pulled_at[:10]}{db.suffix}"))
+    return targets
+
+
+def upload(targets, bucket: str, run=subprocess.run) -> list:
+    """Copy each file to the bucket and confirm its size there."""
+    aws = shutil.which("aws")
+    if aws is None:
+        raise UploadError("the AWS CLI (aws) is not on PATH")
+    done = []
+    for path, key in targets:
+        url = f"s3://{bucket}/{key}"
+        copy = run(
+            [aws, "s3", "cp", str(path), url, "--only-show-errors"],
+            capture_output=True,
+            text=True,
+        )
+        if copy.returncode != 0:
+            raise UploadError(f"{url}: {copy.stderr.strip() or 'aws s3 cp failed'}")
+        head = run(
+            [aws, "s3api", "head-object", "--bucket", bucket, "--key", key],
+            capture_output=True,
+            text=True,
+        )
+        if head.returncode != 0:
+            raise UploadError(f"{url}: uploaded but could not be read back")
+        stored = json.loads(head.stdout)["ContentLength"]
+        local = path.stat().st_size
+        if stored != local:
+            raise UploadError(f"{url}: {stored:,} bytes stored, {local:,} local")
+        done.append((url, local))
+    return done
 
 
 def _open_text(path: Path):
@@ -67,7 +120,19 @@ def main() -> int:
         action="store_true",
         help="Let a pull replace a year with less than half its held rows.",
     )
+    parser.add_argument(
+        "--upload",
+        action="store_true",
+        help="After a successful build, copy the raw pull and the snapshot "
+        "to the archive bucket (needs the AWS CLI and credentials).",
+    )
+    parser.add_argument(
+        "--bucket",
+        default=DEFAULT_BUCKET,
+        help=f"Archive bucket for --upload (default {DEFAULT_BUCKET}).",
+    )
     args = parser.parse_args()
+    raw_path = None
     pulled_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     try:
@@ -123,6 +188,19 @@ def main() -> int:
         )
     conn.close()
     print(f"Snapshot: {args.db} ({args.db.stat().st_size / 1e6:.1f} MB)")
+
+    if args.upload:
+        try:
+            targets = upload_targets(args.db, raw_path, pulled_at)
+            for url, size in upload(targets, args.bucket):
+                print(f"Uploaded: {url} ({size / 1e6:.1f} MB)")
+        except UploadError as exc:
+            print(
+                f"UPLOAD FAILED: {exc}. The snapshot was built and is "
+                "unchanged; only the backup is missing.",
+                file=sys.stderr,
+            )
+            return 2
     return 0
 
 

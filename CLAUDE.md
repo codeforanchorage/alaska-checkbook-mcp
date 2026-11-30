@@ -71,7 +71,7 @@ Rules that must hold, each pinned in `tests/test_snapshot.py`:
 - **Row ids are not keys.** The portal reissues every `:id` on each monthly load.
 - **Vendor private data is not loaded.** `alias_dba` is not requested from upstream and the separate Vendor Dataset (addresses, phones) is never touched. Do not add either.
 
-`data/raw/` holds each pull as gzipped CSV. It is the only way to reload a fiscal year after July; it is not in git and must be backed up elsewhere.
+`data/raw/` holds each pull as gzipped CSV. It is the only way to reload a fiscal year after July; it is not in git and must be backed up elsewhere: build with `--upload`, which copies the raw pull and the snapshot to the private, versioned bucket `alaska-checkbook-opencontext-data` (`raw/`, `snapshot/`) after a successful build.
 
 Indexes are deliberately few (fiscal year, vendor, payment date). Department, category and fund have at most a few hundred values; indexing them added a third to the file and a full scan of a fiscal year takes under a tenth of a second.
 

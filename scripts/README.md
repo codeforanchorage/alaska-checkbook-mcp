@@ -55,6 +55,7 @@ Builds or refreshes `data/alaska_checkbook.sqlite` from Checkbook Alaska. Run it
 
 ```powershell
 python scripts/build_snapshot.py
+python scripts/build_snapshot.py --upload
 python scripts/build_snapshot.py --from-csv data\raw\expense_details_fy2027_2026-11-29.csv.gz
 ```
 
@@ -62,6 +63,7 @@ python scripts/build_snapshot.py --from-csv data\raw\expense_details_fy2027_2026
 - Fails, changing nothing, unless rows loaded equal the portal's count and net totals agree to the cent
 - Replaces only the fiscal years in the pull; every other year held is kept
 - Saves the raw pull to `data/raw/` as gzipped CSV. Back these up: `data/` is not in git, and the portal drops each fiscal year in July
+- `--upload` does that backup: after a successful build it copies the raw pull to `raw/` and the snapshot to `snapshot/` (dated) in the private bucket `alaska-checkbook-opencontext-data`, then checks each object's size. Needs the AWS CLI and credentials; `--bucket` names another bucket. A failed upload exits 2 and leaves the built snapshot in place
 - `--allow-shrink` lets a pull replace a year with under half its held rows
 
 ### `check_snapshot.py`
@@ -97,30 +99,6 @@ python scripts/local_server.py
 - `aiohttp` package (`pip install aiohttp`)
 - Valid `config.yaml` in project root (`Copy-Item config-alaska-checkbook.yaml config.yaml`)
 - A built snapshot (`python scripts/build_snapshot.py`)
-- Git Bash on Windows: `bash scripts/deploy.sh -e staging`
-
-### `build_snapshot.py`
-
-Builds or refreshes `data/alaska_checkbook.sqlite` from Checkbook Alaska. Run it before the first local start, and monthly after the portal updates.
-
-```powershell
-python scripts/build_snapshot.py
-python scripts/build_snapshot.py --from-csv data\raw\expense_details_fy2027_2026-11-29.csv.gz
-```
-
-- Pulls the whole dataset (about four sequential, identified requests)
-- Fails, changing nothing, unless rows loaded equal the portal's count and net totals agree to the cent
-- Replaces only the fiscal years in the pull; every other year held is kept
-- Saves the raw pull to `data/raw/` as gzipped CSV. Back these up: `data/` is not in git, and the portal drops each fiscal year in July
-- `--allow-shrink` lets a pull replace a year with under half its held rows
-
-### `check_snapshot.py`
-
-Checks that a snapshot file is readable and that its per-year totals match its rows, and prints what it holds. `deploy.sh` runs it before packaging.
-
-```powershell
-python scripts/check_snapshot.py data\alaska_checkbook.sqlite
-```
 
 **Testing:**
 ```bash

@@ -68,7 +68,7 @@ The public deployment is `https://alaska-checkbook.codeforanchorage.org/mcp`.
 The portal is updated monthly. To pick up a new month:
 
 ```powershell
-uv run python scripts/build_snapshot.py     # replaces the current fiscal year only
+uv run python scripts/build_snapshot.py --upload   # replaces the current fiscal year only; backs up to S3
 uv run pytest tests/test_instructions.py    # fails if the instructions' dates are now stale
 # update the dated facts in config-alaska-checkbook.yaml, then:
 Copy-Item config-alaska-checkbook.yaml config.yaml
@@ -78,7 +78,9 @@ bash scripts/deploy.sh --environment prod
 The build fails, and changes nothing, unless the rows loaded equal the
 portal's row count and the net totals agree to the cent.
 
-**Back up `data/raw/`.** Each build saves the raw pull there as a gzipped CSV.
+**Back up `data/raw/`.** `--upload` does it: after a successful build it copies
+the raw pull and the snapshot to the private bucket
+`alaska-checkbook-opencontext-data`. Each build saves the raw pull under `data/raw/` as a gzipped CSV.
 `data/` is not in git. Once a fiscal year closes and July comes, the portal no
 longer serves it, and that file (and the snapshot) are the only copies. A year
 can be reloaded from its file with
