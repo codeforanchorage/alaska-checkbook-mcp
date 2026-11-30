@@ -17,7 +17,7 @@ From a SQLite snapshot (`data/alaska_checkbook.sqlite`), not from the portal.
 | Archive | A build replaces only the fiscal years present in the pull. A year the portal has stopped serving is kept. A year is never replaced by a pull with under half its rows unless `--allow-shrink` is passed. |
 | Raw copy | Each pull is saved to `data/raw/` as gzipped CSV. Back it up: `data/` is not in git. |
 | Delivery | The file is packaged inside the Lambda. Refresh = rebuild and redeploy. |
-| Live requests | Only `data_status`: the metadata of both datasets, fetched in parallel (about a quarter of a second each), cached six hours per container (a failed check, one minute). The snapshot is behind when the portal's `rowsUpdatedAt` differs from the one recorded at build, or its row count differs. |
+| Live requests | Only `data_status`: the metadata of both datasets, fetched in parallel (the portal answers each in about 0.2 s, but connecting from Lambda can stall for seconds), cached six hours per container (a failed check, one minute). The snapshot is behind when the portal's `rowsUpdatedAt` differs from the one recorded at build, or its row count differs. |
 
 The file is about 40 MB for four months of data, so a full fiscal year is
 about 120 MB (roughly 20 MB zipped). Lambda's limits are 50 MB for a directly
@@ -174,7 +174,7 @@ plugins:
     enabled: true
     snapshot_path: "data/alaska_checkbook.sqlite"
     timeout: 10              # whole tool call, seconds
-    live_check_timeout: 5     # data_status's check of the portal
+    live_check_timeout: 10    # data_status's check of the portal
     aggregate_vendors:
       - "Miscellaneous Benefits"
 ```

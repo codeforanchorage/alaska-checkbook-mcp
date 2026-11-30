@@ -33,7 +33,7 @@ class AlaskaCheckbookPluginConfig(BaseModel):
         description="Time budget for one whole tool call, in seconds",
     )
     live_check_timeout: float = Field(
-        default=5.0,
+        default=10.0,
         gt=0,
         le=15,
         description=(

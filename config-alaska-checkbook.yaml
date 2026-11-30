@@ -103,9 +103,11 @@ plugins:
     # timeout + live_check_timeout MUST stay below lambda_timeout (28s).
     timeout: 10
     # data_status makes the server's only outbound requests: the metadata of
-    # the two portal datasets, in parallel, about a quarter of a second each.
-    # A success is cached six hours.
-    live_check_timeout: 5
+    # the two portal datasets, in parallel. The portal answers each in about
+    # 0.2 s, but connecting to it from Lambda sometimes stalls for several
+    # seconds (a 5 s limit failed in prod on 2026-11-30). A success is cached
+    # six hours, a failure one minute.
+    live_check_timeout: 10
     # Vendor names that are pooled confidential payments, not payees.
     aggregate_vendors:
       - "Miscellaneous Benefits"

@@ -384,8 +384,8 @@ def upstream_totals() -> Dict[str, Any]:
 
 
 def views_url(dataset_id: str) -> str:
-    """The dataset's metadata document: about a quarter of a second, where
-    a count-and-sum over the rows takes five."""
+    """The dataset's metadata document: the portal answers in about 0.2 s,
+    where a count-and-sum over the rows takes several seconds."""
     return f"https://{DATASET_DOMAIN}/api/views/{dataset_id}.json"
 
 

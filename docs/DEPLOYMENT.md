@@ -115,7 +115,7 @@ sit under the one above it:
 |---|---|---|
 | API Gateway integration | 29s | hard REST limit, not adjustable |
 | Lambda (`lambda_timeout`) | 28s | self-terminates before the gateway gives up |
-| Plugin (`timeout` + `live_check_timeout`) | 10s + 5s | a whole tool call's local queries share one budget; `data_status` adds two parallel metadata requests to the portal |
+| Plugin (`timeout` + `live_check_timeout`) | 10s + 10s | a whole tool call's local queries share one budget; `data_status` adds two parallel metadata requests to the portal |
 
 `aws.lambda_name` in `config.yaml` does **not** choose the function or the
 environment; the tfvars file selected by `--environment` does.
@@ -138,7 +138,7 @@ environment; the tfvars file selected by `--environment` does.
 | Script stops with "snapshot not found" | `python scripts/build_snapshot.py`, then deploy. The snapshot is gitignored and is packaged from `data/`. |
 | Every tool call fails right after a deploy | The plugin refuses to start without its snapshot. Check that `data/alaska_checkbook.sqlite` is in the deployed zip. |
 | `data_status` says the snapshot is behind the portal | The State has published a new month. Rebuild the snapshot, update the dated facts in the config's `instructions`, and redeploy. |
-| `data_status` says the live check is unavailable | The State's portal did not answer within 5s (`live_check_timeout`). Every other tool is unaffected: they read the snapshot. |
+| `data_status` says the live check is unavailable | The State's portal did not answer within 10s (`live_check_timeout`). Every other tool is unaffected: they read the snapshot. |
 | HTTP 500 | CloudWatch logs for the function. |
 | HTTP 403 from a browser client | The `Origin` is not on the allowlist. See [Security](SECURITY.md). |
 

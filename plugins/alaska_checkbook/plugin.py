@@ -227,8 +227,9 @@ MONTH_NAMES = (
 # container asks the portal at most once per lifetime of the cache,
 # however many data_status calls arrive.
 # The portal republishes monthly. The check reads each dataset's
-# metadata (about a quarter of a second, the two in parallel), so the
-# cache is about not asking needlessly, not about saving seconds.
+# metadata (the portal answers in about 0.2 s, the two in parallel), but
+# connecting to the portal from Lambda sometimes stalls for seconds, so
+# the cache also keeps that wait off most calls.
 LIVE_CHECK_TTL_S = 6 * 3600.0
 LIVE_CHECK_FAILURE_TTL_S = 60.0
 _LIVE_CHECK: Dict[str, Any] = {}
@@ -989,8 +990,9 @@ class AlaskaCheckbookPlugin(MCPPlugin):
     async def _fetch_portal_state(self) -> Dict[str, Any]:
         """The live requests: each dataset's metadata, fetched together.
 
-        About a quarter of a second each. Counting and summing the rows,
-        which this replaced, took five to seven and a half seconds."""
+        The portal answers each in about 0.2 s; the whole check took 1.3 to
+        2.5 s in Lambda, and once ran past 5 s while connecting. Counting
+        and summing the rows, which this replaced, took 3.5 to 7.5 s."""
         assert self.plugin_config is not None
         async with httpx.AsyncClient(
             timeout=self.plugin_config.live_check_timeout,
@@ -1037,7 +1039,13 @@ class AlaskaCheckbookPlugin(MCPPlugin):
         try:
             result: Dict[str, Any] = {"ok": True, **await self._fetch_portal_state()}
         except Exception as e:
-            logger.warning(f"Live check against the portal failed: {e}")
+            # httpx timeouts carry no message, so name the type and the wait.
+            logger.warning(
+                "Live check against the portal failed after %.1fs: %s %s",
+                time.monotonic() - now,
+                type(e).__name__,
+                e,
+            )
             # A failure is remembered briefly too: an unreachable portal
             # otherwise costs every data_status call the full
             # live_check_timeout of billed Lambda time.
