@@ -53,6 +53,28 @@ class TestTotals:
     def test_a_complete_year_is_not_called_partial(self, call):
         assert "PARTIAL_YEAR" not in codes(call("spending_stats", fiscal_year=2026))
 
+    @pytest.mark.parametrize(
+        "year, last_day",
+        [
+            (2026, "2026-06-30"),  # Tuesday
+            (2029, "2029-06-29"),  # June 30 is a Saturday
+            (2030, "2030-06-28"),  # June 30 is a Sunday
+        ],
+    )
+    def test_the_last_payment_day_skips_a_weekend(self, year, last_day):
+        assert checkbook.AlaskaCheckbookPlugin._last_payment_day(year) == last_day
+
+    @pytest.mark.parametrize(
+        "max_date, partial",
+        [("2030-06-28", False), ("2030-06-27", True), ("2029-06-29", False)],
+    )
+    def test_a_year_ending_on_a_weekend_is_complete_on_its_friday(
+        self, plugin, max_date, partial
+    ):
+        year = int(max_date[:4])
+        plugin.meta["years"] = [{"fiscal_year": year, "max_date": max_date}]
+        assert plugin._is_partial(year) is partial
+
     def test_no_year_filter_says_years_are_combined(self, call):
         result = call("spending_stats")
         assert "ALL_YEARS_COMBINED" in codes(result)

@@ -30,7 +30,7 @@ import math
 import re
 import sqlite3
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -380,8 +380,20 @@ class AlaskaCheckbookPlugin(MCPPlugin):
     def _year_span(year: int) -> str:
         return f"July 1, {year - 1} to June 30, {year}"
 
+    @staticmethod
+    def _last_payment_day(year: int) -> str:
+        """The last weekday of fiscal year `year`: June 30, or the Friday before.
+
+        The state pays on weekdays, so in a year whose June 30 falls on a
+        weekend (2029, 2030) a complete year's last payment is June 29 or 28.
+        """
+        day = date(year, 6, 30)
+        while day.weekday() >= 5:
+            day -= timedelta(days=1)
+        return day.isoformat()
+
     def _is_partial(self, year: int) -> bool:
-        return self._year_meta(year)["max_date"] < f"{year}-06-30"
+        return self._year_meta(year)["max_date"] < self._last_payment_day(year)
 
     def _years_summary(self) -> str:
         parts = []
