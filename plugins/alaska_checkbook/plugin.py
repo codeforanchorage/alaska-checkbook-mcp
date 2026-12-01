@@ -86,7 +86,12 @@ FIELDS: Dict[str, str] = {
     "division_code": "Division code",
     "expense_code": "Expenditure account code",
     "expense_description": "Standard description of the expenditure account",
-    "issue_date": "Issue date; equals payment_date where present",
+    "issue_date": (
+        "Issue date, YYYY-MM-DD. Almost always the same day as payment_date, "
+        "occasionally a few days earlier. Empty on the pooled 'Miscellaneous "
+        "Benefits' rows, so a filter on it leaves them out: filter dates with "
+        "payment_date"
+    ),
     "payment_status": "Always 'Paid' in the data seen so far",
     "portal_fy": "The portal's own FY label. NOT the state fiscal year: it showed 2026 for FY2027 payments. Use fiscal_year",
     "portal_period": "The portal's period label (the calendar month)",

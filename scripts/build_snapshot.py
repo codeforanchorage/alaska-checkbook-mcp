@@ -94,6 +94,13 @@ def upload(targets, bucket: str, run=subprocess.run) -> list:
     return done
 
 
+def _size(n: int) -> str:
+    """A file size people can read: the raw revenue pull is a few KB."""
+    if n >= 999_950:  # would round to "1000.0 KB"
+        return f"{n / 1e6:.1f} MB"
+    return f"{n / 1e3:.1f} KB"
+
+
 def _open_text(path: Path):
     if path.suffix == ".gz":
         return gzip.open(path, "rt", encoding="utf-8-sig", newline="")
@@ -274,13 +281,13 @@ def main() -> int:
             f"${year['net_cents'] / 100:,.2f}, {year['first_month']} to "
             f"{year['last_month']}, pulled {year['pulled_at']}"
         )
-    print(f"Snapshot: {args.db} ({args.db.stat().st_size / 1e6:.1f} MB)")
+    print(f"Snapshot: {args.db} ({_size(args.db.stat().st_size)})")
 
     if args.upload:
         try:
             targets = upload_targets(args.db, raw_paths, pulled_at)
             for url, size in upload(targets, args.bucket):
-                print(f"Uploaded: {url} ({size / 1e6:.1f} MB)")
+                print(f"Uploaded: {url} ({_size(size)})")
         except UploadError as exc:
             print(
                 f"UPLOAD FAILED: {exc}. The snapshot was built and is "

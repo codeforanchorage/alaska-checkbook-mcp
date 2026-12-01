@@ -63,7 +63,7 @@ SODA field (CSV header): empty rate, distinct values.
 | vendor_name | 0% | 6,085 | JSON `vendor` |
 | alias_dba | 60.4% | 2,130 | sometimes an address line (e.g. `PMB #550`) |
 | state | 2.2% | 58 | vendor state, not where money was spent |
-| issue_date | 2.2% | 84 | equals transaction_date wherever present |
+| issue_date | 2.2% | 84 | equals transaction_date except on 5 rows (Department of Law, $50 to $498), issued 1 to 11 days earlier (snapshot of 2026-11-30) |
 | check_number | 0% | 52,513 | one disbursement, several rows |
 | payment_method | 0.01% | 3 | Electronic 65,177; Check 20,408; empty 8 |
 | payment_status | 0% | 1 | always `Paid` |

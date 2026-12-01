@@ -99,3 +99,16 @@ def test_no_cli_is_said_plainly(files, monkeypatch):
     monkeypatch.setattr(build_snapshot.shutil, "which", lambda name: None)
     with pytest.raises(build_snapshot.UploadError, match="not on PATH"):
         build_snapshot.upload([(db, "snapshot/s.sqlite")], "a-bucket")
+
+
+@pytest.mark.parametrize(
+    "size, shown",
+    [
+        (16_776, "16.8 KB"),  # the raw revenue pull: once printed "0.0 MB"
+        (999_949, "999.9 KB"),
+        (999_950, "1.0 MB"),
+        (39_500_000, "39.5 MB"),
+    ],
+)
+def test_sizes_are_printed_in_a_unit_that_shows_them(size, shown):
+    assert build_snapshot._size(size) == shown
